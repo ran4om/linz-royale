@@ -47,6 +47,8 @@ import {
   type SupplyItem,
   type TeacherGateStatus,
   type WorldContextSnapshot,
+  handleRealtimeToolCall,
+  toolsForNpc,
 } from '../../packages/npc-kit/src/index';
 import { createNpcAvatarModel } from '../assets/WorldProps';
 import { CPU_BUDGET } from '../shared/constants';
@@ -118,6 +120,7 @@ export interface NpcBridgeEventMap {
   ping: { x: number; z: number; label: string; durationSec: number; landmark: string };
   flavor: { effect: CampusFlavorEffect; landmark: string; message?: string };
   thinking: { npcId: NpcId; thinking: boolean };
+  voice_transcript: { npcId: NpcId; text: string; done: boolean };
 }
 export type NpcBridgeEvent = keyof NpcBridgeEventMap;
 
@@ -510,6 +513,11 @@ export class NpcBridge {
   private snapshotTimer = 0;
   private connected = false;
   private disposed = false;
+  private livePc: RTCPeerConnection | null = null;
+  private liveMic: MediaStream | null = null;
+  private liveChannel: RTCDataChannel | null = null;
+  private liveNpc: NpcId | null = null;
+  private liveAudio: HTMLAudioElement | null = null;
 
   constructor(opts: NpcBridgeOptions) {
     this.opts = opts;
@@ -809,6 +817,45 @@ export class NpcBridge {
     this.emit('player_line', { npcId, text: '🎙 (voice message)', viaVoice: true });
     this.setThinking(npcId, true);
     return true;
+  }
+
+  isVoiceActive(): boolean { return this.livePc !== null; }
+
+  async startLiveVoice(npcId: NpcId = this.active ?? 'prof_compiler'): Promise<boolean> {
+    if (this.livePc) return true;
+    if (typeof window === 'undefined' || !navigator.mediaDevices?.getUserMedia) return false;
+    try {
+      const pc = new RTCPeerConnection();
+      const mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+      this.livePc = pc; this.liveMic = mic; this.liveNpc = npcId;
+      pc.addTrack(mic.getAudioTracks()[0]!, mic);
+      this.liveAudio = new Audio();
+      pc.ontrack = (e) => { if (this.liveAudio) { this.liveAudio.srcObject = e.streams[0]!; void this.liveAudio.play().catch(() => undefined); } };
+      const ch = pc.createDataChannel('oai-events'); this.liveChannel = ch;
+      ch.onmessage = (ev) => this.handleLiveEvent(ev.data);
+      ch.onopen = () => this.sendLive({ type: 'session.update', session: { type: 'realtime', instructions: `You are ${this.npcs.get(npcId)?.info.name ?? npcId} at JKU Linz. Speak concise English about this game only.`, tools: toolsForNpc(npcId), audio: { input: { turn_detection: { type: 'server_vad', create_response: true, interrupt_response: false } } } } });
+      const offer = await pc.createOffer(); await pc.setLocalDescription(offer);
+      const answer = await fetch('/api/realtime-session', { method: 'POST', headers: { 'Content-Type': 'application/sdp', 'X-Campus-NPC': npcId }, body: pc.localDescription?.sdp ?? '' });
+      if (!answer.ok) throw new Error(`Realtime session failed (${answer.status})`);
+      await pc.setRemoteDescription({ type: 'answer', sdp: await answer.text() });
+      return true;
+    } catch (err) { console.warn('[npc-bridge] live voice failed', err); this.stopLiveVoice(); return false; }
+  }
+
+  stopLiveVoice(): void { this.liveMic?.getTracks().forEach((t) => t.stop()); this.livePc?.close(); this.liveAudio?.pause(); if (this.liveAudio) this.liveAudio.srcObject = null; this.livePc = null; this.liveMic = null; this.liveChannel = null; this.liveAudio = null; this.liveNpc = null; }
+
+  private sendLive(value: unknown): void { if (this.liveChannel?.readyState === 'open') this.liveChannel.send(JSON.stringify(value)); }
+  private handleLiveEvent(raw: string): void {
+    let m: any; try { m = JSON.parse(raw); } catch { return; }
+    const npcId = this.liveNpc; if (!npcId) return;
+    if (m.type === 'response.output_audio_transcript.delta') this.emit('voice_transcript', { npcId, text: String(m.delta ?? ''), done: false });
+    if (m.type === 'response.output_audio_transcript.done') { this.emit('voice_transcript', { npcId, text: String(m.transcript ?? ''), done: true }); this.emit('speak', { npcId, npcName: this.npcs.get(npcId)?.info.shortName ?? npcId, text: String(m.transcript ?? ''), source: 'remote' }); }
+    if (m.type === 'response.done') for (const call of (m.response?.output ?? []).filter((o: any) => o.type === 'function_call')) {
+      const result = handleRealtimeToolCall({ name: call.name, arguments: call.arguments ?? '', call_id: call.call_id }, { npcId, playerId: this.localPlayerId, snapshot: this.buildSnapshot(), teacherGate: this.teacherGate, supplyLimiter: this.supplyLimiter });
+      result.actions.forEach((a) => this.handleAction(a));
+      this.sendLive({ type: 'conversation.item.create', item: { type: 'function_call_output', call_id: call.call_id, output: JSON.stringify(result.output) } });
+      this.sendLive({ type: 'response.create' });
+    }
   }
 
   async endConversation(reason: 'closed' | 'walked_away' | 'died' = 'closed'): Promise<void> {
@@ -1256,6 +1303,7 @@ export class NpcBridge {
     this.disposed = true;
     this.clientUnsubs.forEach((u) => u());
     void this.client.disconnect();
+    this.stopLiveVoice();
     this.voice.dispose();
     this.root.removeFromParent();
     this.root.traverse((o) => {

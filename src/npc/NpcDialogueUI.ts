@@ -6,8 +6,7 @@
  *   // per frame: talk.update(dt);
  *
  * Closes on Esc, when the player walks away (the bridge reports it), or on death.
- * Keys while open and not typing: 1–4 quick asks, Enter focuses the text box, hold T to talk
- * (voice only reaches Alex's Realtime server; locally it explains and focuses the text box).
+ * Keys while open and not typing: 1–4 quick asks, Enter focuses the text box, T toggles live voice.
  */
 
 import type { NpcId } from '../../packages/npc-kit/src/index';
@@ -224,6 +223,7 @@ export class NpcDialogueUI {
   private open_ = false;
   private refreshTimer = 0;
   private pttHeld = false;
+  private liveTranscript: HTMLElement | null = null;
 
   constructor(opts: NpcDialogueOptions) {
     this.opts = opts;
@@ -284,9 +284,6 @@ export class NpcDialogueUI {
       e.preventDefault();
       void this.pttStart();
     });
-    for (const ev of ['pointerup', 'pointerleave', 'pointercancel'] as const) {
-      this.micBtn.addEventListener(ev, () => this.pttStop());
-    }
     row.append(this.input, send, this.micBtn);
 
     const foot = el('div', 'npd-foot');
@@ -328,6 +325,16 @@ export class NpcDialogueUI {
         if (!this.open_ || e.npcId !== this.npc?.id) return;
         if (e.thinking) this.showTyping();
         else this.hideTyping();
+      }),
+      this.bridge.on('voice_transcript', (e) => {
+        if (!this.open_ || e.npcId !== this.npc?.id) return;
+        if (e.done) { this.liveTranscript?.remove(); this.liveTranscript = null; this.hideTyping(); this.addMsg('npc', e.text, this.npc.shortName); this.pulseMono(); }
+        else {
+          this.hideTyping();
+          if (!this.liveTranscript) { this.liveTranscript = this.addMsg('npc', '', this.npc.shortName); }
+          this.liveTranscript.lastChild?.remove(); this.liveTranscript.append(document.createTextNode(e.text));
+          this.log.scrollTop = this.log.scrollHeight;
+        }
       }),
       this.bridge.on('tip', (e) => {
         if (this.open_) this.addTipCard(e.tip);
@@ -392,6 +399,7 @@ export class NpcDialogueUI {
     if (!this.open_) return;
     const id = this.npc?.id ?? null;
     this.open_ = false;
+    this.bridge.stopLiveVoice();
     this.pttStop();
     this.input.blur();
     this.input.value = '';
@@ -483,31 +491,26 @@ export class NpcDialogueUI {
   }
 
   private async pttStart(): Promise<void> {
-    if (!this.open_ || this.pttHeld) return;
+    if (!this.open_ || !this.npc) return;
+    if (this.bridge.isVoiceActive()) { this.bridge.stopLiveVoice(); this.micBtn.classList.remove('is-live'); this.micBtn.textContent = '🎙'; return; }
     if (!this.bridge.supportsVoiceInput) {
-      this.addMsg('sys', 'Voice needs the Realtime NPC server. The local campus AI reads text, so type instead.');
-      this.input.focus();
-      return;
+      this.addMsg('sys', 'Starting live voice…');
     }
     this.pttHeld = true;
     this.micBtn.classList.add('is-live');
-    const ok = await this.ptt.start();
+    const ok = await this.bridge.startLiveVoice(this.npc.id);
     if (!ok) {
       this.pttHeld = false;
       this.micBtn.classList.remove('is-live');
       this.addMsg('sys', 'Microphone blocked or unavailable. Type instead.');
       return;
     }
-    if (!this.pttHeld) this.ptt.stop();
+    this.micBtn.textContent = '■';
+    this.micBtn.title = 'Stop live voice';
   }
 
   private pttStop(): void {
-    if (!this.pttHeld) return;
-    this.pttHeld = false;
-    this.micBtn.classList.remove('is-live');
-    const wasActive = this.ptt.active;
     this.ptt.stop();
-    if (wasActive) this.bridge.commitAudio();
   }
 
   // ─────────────────────────────────────────── rendering
@@ -522,7 +525,7 @@ export class NpcDialogueUI {
     this.connChip.replaceChildren(el('span', 'dot'), document.createTextNode(b.label));
     this.connChip.title = b.url ? `NPC server: ${b.url} (${b.status})` : 'No ?npcUrl= set: built-in campus NPCs';
     this.micBtn.classList.toggle('is-off', !b.voiceInput);
-    this.micBtn.title = b.voiceInput ? 'Hold to talk (T)' : 'Voice needs the Realtime NPC server';
+    this.micBtn.title = this.bridge.isVoiceActive() ? 'Stop live voice' : 'Live Voice (T)';
   }
 
   private renderCooldown(): void {

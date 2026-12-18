@@ -128,5 +128,13 @@ export default defineConfig({
     // Hashed bundles live in /_app so /assets/* stays free for map + model data (see vercel.json).
     assetsDir: '_app',
     chunkSizeWarningLimit: 2000,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes('/node_modules/three/')) return 'three-vendor';
+          if (id.includes('/node_modules/peerjs/') || id.includes('/node_modules/qrcode')) return 'net-vendor';
+        },
+      },
+    },
   },
 });

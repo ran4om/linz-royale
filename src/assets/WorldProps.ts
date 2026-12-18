@@ -325,6 +325,70 @@ function tabletScreen() {
   }, 160, 120, 1.15);
 }
 
+/** Costume cues sit on the articulated joints, so head turns and gestures carry them. */
+function dressCampusRole(role: keyof typeof NPCS, fig: ReturnType<typeof buildHumanFigure>) {
+  const {face, chest} = fig;
+  const fabric = (color: string) => mat('fabric', color);
+  const gold = getPbrMaterial('gunmetal', {color:'#ffc542', metalness:0.35});
+  const dark = fabric('#101421');
+  const label = (name:string, text:string, color:string, x:number, y:number, z:number, w:number) => {
+    const panel = screenMaterial(name, (ctx, width, height) => {
+      ctx.fillStyle = '#101723'; ctx.fillRect(0,0,width,height);
+      ctx.fillStyle = color; ctx.font = font(43,700); ctx.textAlign='center';
+      ctx.fillText(text,width/2,50,width-10);
+    },192,64,0.65);
+    keep(part(chest,new THREE.PlaneGeometry(w,w/3),panel,[x,y,z],[0,Math.PI,0]));
+  };
+  if(role==='teacher'){
+    // Academic hood, mortarboard and a brass tassel.
+    part(face,new THREE.CylinderGeometry(.098,.093,.062,24),dark,[0,.108,0]);
+    part(face,rbox(.266,.016,.266,.005),dark,[0,.145,0],[0,.44,0]);
+    strut(face,[0,.157,0],[.143,.156,-.023],.004,gold);
+    strut(face,[.143,.156,-.023],[.143,.034,-.023],.003,gold);
+    part(face,new THREE.ConeGeometry(.014,.059,10),gold,[.143,.025,-.023]);
+    for(const side of [-1,1]){
+      part(chest,rbox(.055,.34,.016,.006),fabric('#952039'),[side*.113,.014,-.134],[0,0,-side*.12]);
+      part(chest,rbox(.055,.012,.018,.003),gold,[side*.096,-.115,-.136]);
+    }
+  }else if(role==='barista'){
+    const leather=fabric('#bb693c');
+    for(const side of [-1,1]){
+      strut(chest,[side*.072,.187,-.079],[side*.115,.045,-.157],.013,leather);
+      part(chest,new THREE.SphereGeometry(.012,10,8),gold,[side*.115,.045,-.166]);
+      part(face,rbox(.044,.018,.015,.006),fabric('#49332a'),[side*.018,-.047,-.103],[0,0,-side*.21]);
+    }
+    part(face,rbox(.182,.013,.114,.006),leather,[0,.049,-.103],[-.12,0,0]);
+    label('sepp-cafe','KAFFEE','#ffd498',0,-.045,-.168,.205);
+  }else if(role==='sysadmin'){
+    const blue=getGlowMaterial('#4ecaff',1.25);
+    for(const side of [-1,1]){
+      part(face,rbox(.047,.094,.084,.016),dark,[side*.109,0,0]);
+      part(face,rbox(.008,.066,.087,.003),blue,[side*.113,0,-.003]);
+      strut(chest,[side*.086,.16,-.107],[side*.028,-.074,-.173],.009,blue);
+    }
+    part(chest,rbox(.109,.13,.012,.007),fabric('#cedee5'),[0,-.115,-.175]);
+    label('heli-id','IT OPS','#68eaff',0,-.095,-.183,.101);
+    for(let i=0;i<6;i++)part(chest,rbox(.006,.026,.004,.001),dark,[-.035+i*.014,-.146,-.183]);
+    strut(face,[-.106,-.025,-.033],[-.048,-.059,-.119],.005,dark);
+    part(face,rbox(.045,.018,.021,.007),dark,[-.037,-.059,-.119]);
+  }else{
+    // One ear on the cue track, one hand riding the mixer.
+    const pink=getGlowMaterial('#ff37b9',1.6), cyan=getGlowMaterial('#40eaff',1.3);
+    const lens=getPbrMaterial('gunmetal',{color:'#100b26',roughness:.18});
+    part(face,new THREE.TorusGeometry(.117,.012,8,32,Math.PI),pink,[0,.018,0]);
+    for(const side of [-1,1]){
+      part(face,rbox(.063,.14,.123,.028),dark,[side*.113,0,0]);
+      part(face,rbox(.022,.114,.128,.01),pink,[side*.125,0,-.004]);
+      part(face,rbox(.08,.05,.024,.011),lens,[side*.043,.012,-.103],[0,-side*.15,0]);
+      part(face,rbox(.064,.005,.006,.002),cyan,[side*.043,.028,-.117],[0,-side*.15,0]);
+      strut(chest,[side*.092,.173,-.088],[0,-.023,-.163],.007,gold);
+    }
+    part(face,rbox(.035,.008,.01,.003),dark,[0,.021,-.11]);
+    part(chest,new THREE.TorusGeometry(.031,.007,8,24),gold,[0,-.05,-.17]);
+    label('dj-live','DJ // LIVE','#fa80e4',0,-.142,-.168,.242);
+  }
+}
+
 const NPCS: Record<'teacher' | 'barista' | 'sysadmin' | 'local', NpcSetup> = {
   teacher: {
     outfit: { skin: MATERIAL_SWATCHES.skin[2], hair: '#9a958c', hairStyle: 'grey', top: 'blazer', topColor: '#3b4458', shirtColor: '#e9e6df', tieColor: '#7a2e2b', trousers: '#4a4a4c', trouserKind: 'slacks', shoes: 'loafer', glasses: 'reading', scale: 0.985, build: 0.96 },
@@ -338,10 +402,10 @@ const NPCS: Record<'teacher' | 'barista' | 'sysadmin' | 'local', NpcSetup> = {
     },
   },
   barista: {
-    outfit: { skin: MATERIAL_SWATCHES.skin[1], hair: '#8c8a86', hairStyle: 'cap', hatColor: '#2f3439', top: 'shirt', topColor: '#d9d3c4', rolledSleeves: true, trousers: '#3a3633', trouserKind: 'slacks', shoes: 'sneaker', shoeColor: '#3b3e42', moustache: true, glasses: 'none', scale: 0.975, build: 1.05 },
+    outfit: { skin: MATERIAL_SWATCHES.skin[1], hair: '#8c8a86', hairStyle: 'cap', hatColor: '#ad4422', top: 'shirt', topColor: '#d9d3c4', rolledSleeves: true, trousers: '#3a3633', trouserKind: 'slacks', shoes: 'sneaker', shoeColor: '#3b3e42', moustache: true, glasses: 'none', scale: 0.975, build: 1.05 },
     idle: 'sip',
     extras(fig) {
-      const apron = getPbrMaterial('fabric', { color: '#2f2a27', roughness: 0.9 });
+      const apron = getPbrMaterial('fabric', { color: '#145045', roughness: 0.9 });
       part(fig.chest, rbox(0.3, 0.36, 0.014, 0.01), apron, [0, -0.06, -fig.torsoRadius(0).rz - 0.022]);
       part(fig.hips, rbox(0.34, 0.42, 0.014, 0.01), apron, [0, -0.15, -0.118], [0.04, 0, 0]);
       part(fig.chest, new THREE.TorusGeometry(0.085, 0.006, 6, 24, Math.PI), apron, [0, 0.19, -0.04], [-0.9, 0, 0], [1, 1.3, 1]);
@@ -357,7 +421,7 @@ const NPCS: Record<'teacher' | 'barista' | 'sysadmin' | 'local', NpcSetup> = {
     },
   },
   sysadmin: {
-    outfit: { skin: MATERIAL_SWATCHES.skin[3], hair: '#1d1d1f', hairStyle: 'bun', top: 'hoodie', topColor: '#4c5560', trousers: MATERIAL_SWATCHES.trousers[0], trouserKind: 'cargo', shoes: 'boot', shoeColor: '#3d3a36', glasses: 'smart', headset: true, scale: 0.97, build: 0.95 },
+    outfit: { skin: MATERIAL_SWATCHES.skin[3], hair: '#1d1d1f', hairStyle: 'bun', top: 'hoodie', topColor: '#105589', trousers: MATERIAL_SWATCHES.trousers[0], trouserKind: 'cargo', shoes: 'boot', shoeColor: '#3d3a36', glasses: 'smart', headset: true, scale: 0.97, build: 0.95 },
     idle: 'headset',
     extras(fig) {
       const vest = getPbrMaterial('nylon', { color: '#5a5f4e' });
@@ -377,7 +441,7 @@ const NPCS: Record<'teacher' | 'barista' | 'sysadmin' | 'local', NpcSetup> = {
     },
   },
   local: {
-    outfit: { skin: MATERIAL_SWATCHES.skin[0], hair: '#6b4b2e', hairStyle: 'swept', top: 'streetwear', topColor: '#2f4a4f', trousers: '#3a414a', trouserKind: 'denim', shoes: 'sneaker', shoeColor: '#e3ded4', headphones: true, glasses: 'none', scale: 0.99, build: 1.0 },
+    outfit: { skin: MATERIAL_SWATCHES.skin[0], hair: '#6b4b2e', hairStyle: 'swept', top: 'streetwear', topColor: '#592393', trousers: '#3a414a', trouserKind: 'denim', shoes: 'sneaker', shoeColor: '#e3ded4', headphones: true, glasses: 'none', scale: 0.99, build: 1.0 },
     idle: 'nod',
     extras(fig) {
       const stripe = getPbrMaterial('fabric', { color: '#e6e1d6' });
@@ -395,6 +459,7 @@ export function createNpcAvatarModel(role: NpcAvatarRole | (string & {}) = 'sysa
   const fig = buildHumanFigure(setup.outfit);
   g.add(fig.root);
   const targets = setup.extras(fig);
+  dressCampusRole(key, fig);
   const poleL = new THREE.Vector3(-0.6, -0.8, 0.3), poleR = new THREE.Vector3(0.6, -0.8, 0.3);
   bakeStatic(fig.root);
   const footL = new THREE.Vector3(-0.1, BODY.ankle - BODY.hipY, -0.05), footR = new THREE.Vector3(0.11, BODY.ankle - BODY.hipY, 0.06);
@@ -415,7 +480,7 @@ export function createNpcAvatarModel(role: NpcAvatarRole | (string & {}) = 'sysa
     if (setup.idle === 'tablet') { R.y += Math.max(0, Math.sin(t * 5)) * 0.012; headX = -0.32; headY *= 0.3; }
     if (setup.idle === 'sip') { const lift = Math.max(0, Math.sin(t * 0.5)) ** 6; R.add(new THREE.Vector3(-0.04, 0.17, 0.12).multiplyScalar(lift)); headX = lift * 0.15; }
     if (setup.idle === 'headset') { headZ = 0.12; headY = -0.2 + Math.sin(t * 0.7) * 0.1; }
-    if (setup.idle === 'nod') { headX = Math.abs(Math.sin(t * 4.2)) * -0.12; fig.chest.rotation.z = Math.sin(t * 2.1) * 0.03; }
+    if (setup.idle === 'nod') { R.x += Math.sin(t * 4.2) * 0.055; R.y += Math.sin(t * 8.4) * 0.025; headX = Math.abs(Math.sin(t * 4.2)) * -0.12; fig.chest.rotation.z = Math.sin(t * 2.1) * 0.03; }
     fig.head.rotation.set(headX, headY, headZ);
     solveArmIK(fig.arms.left, L, poleL, targets.leftN.clone().normalize());
     solveArmIK(fig.arms.right, R, poleR, targets.rightN.clone().normalize());

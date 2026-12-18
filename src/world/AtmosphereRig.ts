@@ -28,8 +28,8 @@ const SKY_RADIUS = 1600;
 const SKIRT_OUTER = 1550;
 /** How far the skirt tucks under the campus ground edge (ground is y=0 over nav.bounds). */
 const SKIRT_TUCK = 12;
-const SHADOW_HALF_EXTENT = 150;
-const SHADOW_MAP_SIZE = 2048;
+const SHADOW_HALF_EXTENT = 90;
+const SHADOW_MAP_SIZE = 1024;
 const SUN_DISTANCE = 520;
 
 interface WeatherPreset {
@@ -477,9 +477,10 @@ function buildHorizonSkirt(b: Bounds): { mesh: THREE.Mesh; forest: THREE.Instanc
   const rng = mulberry32(0x4a4b55);
   const canopyGeo = new THREE.IcosahedronGeometry(1, 1);
   const canopyMat = new THREE.MeshStandardMaterial({ roughness: 1, metalness: 0, envMapIntensity: 0.2 });
-  const forestMax = 7000;
+  const forestMax = 1000;
   const forest = new THREE.InstancedMesh(canopyGeo, canopyMat, forestMax);
   forest.name = 'atmosphere-horizon-forest';
+  forest.castShadow = false; forest.receiveShadow = false;
   const m = new THREE.Matrix4(); const q = new THREE.Quaternion(); const pos = new THREE.Vector3(); const scl = new THREE.Vector3();
   // Mostly deep mixed-woodland greens, a sprinkle of muted late-season olive and rust.
   const green = ['#253F22', '#2C4A28', '#33522D', '#203820', '#3B5831', '#2A4426', '#4E5A2C', '#5E4A2A'].map((c) => new THREE.Color(c));
@@ -513,6 +514,7 @@ function buildHorizonSkirt(b: Bounds): { mesh: THREE.Mesh; forest: THREE.Instanc
   const cityMax = 520;
   const city = new THREE.InstancedMesh(boxGeo, cityMat, cityMax);
   city.name = 'atmosphere-horizon-city';
+  city.castShadow = false; city.receiveShadow = false;
   const walls = ['#A39B90', '#948C82', '#ADA497', '#7C4E40', '#8B8782', '#6F6C68'].map((c) => new THREE.Color(c));
   let built = 0;
   for (let attempt = 0; attempt < cityMax * 10 && built < cityMax; attempt++) {
@@ -699,6 +701,7 @@ export function buildAtmosphereRig(scene: THREE.Scene, renderer: THREE.WebGLRend
   // ── 2. horizon skirt
   const horizon = buildHorizonSkirt(bounds);
   group.add(horizon.mesh, horizon.forest, horizon.city);
+  horizon.mesh.castShadow = false; horizon.mesh.receiveShadow = false;
 
   // ── 3. water
   const waterUniforms = THREE.UniformsUtils.merge([THREE.UniformsLib.fog]) as Record<string, THREE.IUniform>;
@@ -811,8 +814,6 @@ export function buildAtmosphereRig(scene: THREE.Scene, renderer: THREE.WebGLRend
     scene.environment = envTexture;
   };
   try { bakeEnvironment(); } catch (error) { console.warn('AtmosphereRig: PMREM bake failed; continuing without environment map.', error); }
-  let envDirty = false;
-  let envCooldown = 0;
 
   scene.add(group);
 
@@ -879,7 +880,6 @@ export function buildAtmosphereRig(scene: THREE.Scene, renderer: THREE.WebGLRend
     weatherBlend = Math.min(1, weatherBlend + k * (1 - weatherBlend) + dt * 0.02);
     if (Math.abs(live.fogDensity - target.fogDensity) < target.fogDensity * 0.01 && Math.abs(live.sunIntensity - target.sunIntensity) < 0.01) weatherBlend = 1;
     applyLive();
-    envDirty = true;
   };
 
   const handle: AtmosphereHandle = {
@@ -905,14 +905,6 @@ export function buildAtmosphereRig(scene: THREE.Scene, renderer: THREE.WebGLRend
         snapped.y = Math.round(snapped.y / texel) * texel;
         snapped.applyMatrix4(lightBasis);
         placeSun(snapped);
-      }
-
-      // Rebake reflections once a weather transition has (mostly) settled, throttled.
-      envCooldown = Math.max(0, envCooldown - step);
-      if (envDirty && envCooldown === 0) {
-        envDirty = false;
-        envCooldown = weatherBlend >= 1 ? 0 : 4;
-        try { bakeEnvironment(); } catch { /* keep the previous environment */ }
       }
 
       if (!legacyWaterFound && legacyWaterScansLeft > 0 && waterMeshes.length > 0) {

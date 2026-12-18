@@ -378,7 +378,7 @@ function glass(P: Painter, x0: number, y0: number, x1: number, y1: number, tint:
 // ───────────────────────────────────────────────────────────── facade textures
 
 function paintTnf(): TexSet {
-  const P = new Painter(10.8, 6.8, 1024, 11, { c: '#cbc6bb', r: 215, b: 150 }, true);
+  const P = new Painter(10.8, 6.8, 512, 11, { c: '#cbc6bb', r: 215, b: 150 }, true);
   P.speckle(2600, 0, 0, 10.8, 6.8, () => gray(170 + P.rnd() * 50), 0.02, () => 130 + P.rnd() * 40);
   for (let f = 0; f < 2; f++) {
     const y = f * 3.4;
@@ -407,7 +407,7 @@ function paintTnfMech(): TexSet {
   return P.textures();
 }
 function paintAuhofPlinth(): TexSet {
-  const P = new Painter(7.6, 3.6, 1024, 21, { c: '#bcae92', r: 232, b: 150 }, true);
+  const P = new Painter(7.6, 3.6, 512, 21, { c: '#bcae92', r: 232, b: 150 }, true);
   P.speckle(3000, 0, 0, 7.6, 3.6, () => rgb(160 + P.rnd() * 45, 148 + P.rnd() * 40, 120 + P.rnd() * 30), 0.025);
   P.R(0, 0, 7.6, 0.45, '#8c8475', 235, 175);
   for (let i = 0, y = 0.45; y < 3.6; i++, y += 0.45) {
@@ -425,7 +425,7 @@ function paintAuhofPlinth(): TexSet {
   return P.textures();
 }
 function paintAuhofUpper(): TexSet {
-  const P = new Painter(7.6, 7.2, 1024, 22, { c: '#e6d9be', r: 238, b: 128 }, true);
+  const P = new Painter(7.6, 7.2, 512, 22, { c: '#e6d9be', r: 238, b: 128 }, true);
   P.speckle(2400, 0, 0, 7.6, 7.2, () => `rgba(${180 + P.rnd() * 40},${165 + P.rnd() * 35},${130 + P.rnd() * 30},0.35)`, 0.05);
   for (let k = 0; k <= 2; k++) P.R(k * 3.8 - 0.2, 0, k * 3.8 + 0.2, 7.2, '#ede3cc', 236, 160);
   for (let k = 0; k < 2; k++) {
@@ -449,7 +449,7 @@ function paintAuhofUpper(): TexSet {
   return P.textures();
 }
 function paintLibrary(): TexSet {
-  const P = new Painter(12, 6.8, 1024, 31, { c: '#5e544b', r: 225, b: 140 }, true);
+  const P = new Painter(12, 6.8, 512, 31, { c: '#5e544b', r: 225, b: 140 }, true);
   P.speckle(4200, 0, 0, 12, 6.8, () => rgb(70 + P.rnd() * 50, 62 + P.rnd() * 44, 54 + P.rnd() * 40), 0.025, () => 110 + P.rnd() * 60);
   for (let f = 0; f < 2; f++) {
     const y = f * 3.4;
@@ -463,7 +463,7 @@ function paintLibrary(): TexSet {
   return P.textures();
 }
 function paintCurtain(): TexSet {
-  const P = new Painter(6, 4.4, 1024, 41, { c: '#3a4850', r: 30, b: 120 }, true);
+  const P = new Painter(6, 4.4, 512, 41, { c: '#3a4850', r: 30, b: 120 }, true);
   P.R(0, 0, 6, 0.34, '#e8e6e0', 210, 220);
   for (let x = 0; x < 6; x += 1.5) {
     glass(P, x, 0.34, x + 1.5, 4.4, [56, 72, 82], 0.9, true, 0.1);
@@ -485,7 +485,7 @@ function paintScreen(): TexSet {
   return P.textures();
 }
 function paintScience(): TexSet {
-  const P = new Painter(12.8, 6.8, 1024, 51, { c: '#b9c0c4', r: 95, b: 190 }, true);
+  const P = new Painter(12.8, 6.8, 512, 51, { c: '#b9c0c4', r: 95, b: 190 }, true);
   for (let f = 0; f < 2; f++) {
     const y = f * 3.4;
     P.grad(0, y, 12.8, y + 1.15, '#cfd5d8', '#a9b1b6');
@@ -505,7 +505,7 @@ function paintScienceGlass(): TexSet {
   return P.textures();
 }
 function paintKepler(): TexSet {
-  const P = new Painter(12, 6.8, 1024, 61, { c: '#d3cdc0', r: 220, b: 170 }, true);
+  const P = new Painter(12, 6.8, 512, 61, { c: '#d3cdc0', r: 220, b: 170 }, true);
   P.speckle(2000, 0, 0, 12, 6.8, () => gray(180 + P.rnd() * 40), 0.02);
   for (let f = 0; f < 2; f++) {
     const y = f * 3.4;
@@ -523,7 +523,7 @@ function paintKepler(): TexSet {
   return P.textures();
 }
 function paintOicBase(): TexSet {
-  const P = new Painter(12, 4.8, 1024, 71, { c: '#9c4f3e', r: 222, b: 140 }, true);
+  const P = new Painter(12, 4.8, 512, 71, { c: '#9c4f3e', r: 222, b: 140 }, true);
   P.speckle(3200, 0, 0, 12, 4.8, () => rgb(130 + P.rnd() * 50, 62 + P.rnd() * 26, 48 + P.rnd() * 20), 0.025, () => 120 + P.rnd() * 50);
   for (let k = 0; k < 2; k++) {
     const x = k * 6;
@@ -537,7 +537,7 @@ function paintOicBase(): TexSet {
   return P.textures();
 }
 function paintOicTimber(): TexSet {
-  const P = new Painter(4.8, 6.4, 1024, 72, { c: '#1e2224', r: 40, b: 40 }, true);
+  const P = new Painter(4.8, 6.4, 512, 72, { c: '#1e2224', r: 40, b: 40 }, true);
   for (let f = 0; f < 2; f++) {
     const y = f * 3.2;
     for (let k = 0; k < 2; k++) {
@@ -555,7 +555,7 @@ function paintOicTimber(): TexSet {
   return P.textures();
 }
 function paintMensa(): TexSet {
-  const P = new Painter(7.2, 6.8, 1024, 81, { c: '#d8c6a0', r: 230, b: 150 }, true);
+  const P = new Painter(7.2, 6.8, 512, 81, { c: '#d8c6a0', r: 230, b: 150 }, true);
   P.speckle(3000, 0, 0, 7.2, 6.8, () => rgb(190 + P.rnd() * 35, 172 + P.rnd() * 30, 132 + P.rnd() * 26), 0.03, () => 130 + P.rnd() * 40);
   for (let y = 0; y < 6.8; y += 0.85) P.R(0, y, 7.2, y + 0.02, '#a8966f', null, 90);
   for (let x = 0; x < 7.2; x += 1.8) P.R(x, 0, x + 0.02, 6.8, '#a8966f', null, 90);
@@ -568,7 +568,7 @@ function paintMensa(): TexSet {
   return P.textures();
 }
 function paintMensaGlass(): TexSet {
-  const P = new Painter(8, 3.4, 1024, 82, { c: '#1f2a2e', r: 25, b: 110 }, true);
+  const P = new Painter(8, 3.4, 512, 82, { c: '#1f2a2e', r: 25, b: 110 }, true);
   for (let x = 0; x < 8; x += 2) {
     glass(P, x, 0, x + 2, 3.4, [24, 32, 36], 0.85, true, 0.05);
     P.grad(x, 0, x + 2, 1.2, 'rgba(255,190,120,0.0)', 'rgba(255,190,120,0.55)', 'e');
@@ -1388,6 +1388,8 @@ export function buildHeroBuildingsLayer(nav: NavData, glbRoot?: THREE.Object3D):
   const extraColliders: NavCollider[] = extra.map((b, i) => ({
     id: `hero_${i}`, kind: 'building', name: 'Hero architecture', minX: b.minX, maxX: b.maxX, minY: 0, maxY: b.maxY, minZ: b.minZ, maxZ: b.maxZ,
   }));
+  group.updateMatrixWorld(true);
+  group.traverse((o) => { if (o !== group) o.matrixAutoUpdate = false; });
   const beaconOn = new THREE.Color('#ff2a1a'); const beaconOff = new THREE.Color('#3a0805');
   let disposed = false;
   return {

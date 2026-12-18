@@ -2043,6 +2043,8 @@ export function buildTacticalArenaLayer(nav: NavData, opts: TacticalArenaOptions
   };
 
   const drawCalls = group.children.length;
+  group.updateMatrixWorld(true);
+  group.traverse((o) => { if (o !== group) o.matrixAutoUpdate = false; });
   return {
     group,
     extraColliders: plan.colliders,

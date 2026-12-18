@@ -520,7 +520,7 @@ function addHeightShade(g: THREE.BufferGeometry, dark: number, light: number): T
 }
 
 function crownBlobGeometry(): THREE.BufferGeometry {
-  let g: THREE.BufferGeometry = new THREE.IcosahedronGeometry(1, 2);
+  let g: THREE.BufferGeometry = new THREE.IcosahedronGeometry(1, 0);
   g.deleteAttribute('normal'); g.deleteAttribute('uv');
   g = mergeVertices(g, 1e-4);
   const pos = g.getAttribute('position') as THREE.BufferAttribute;
@@ -537,7 +537,7 @@ function crownBlobGeometry(): THREE.BufferGeometry {
 }
 
 function coniferTierGeometry(): THREE.BufferGeometry {
-  let g: THREE.BufferGeometry = new THREE.ConeGeometry(1, 1, 14, 4, false);
+  let g: THREE.BufferGeometry = new THREE.ConeGeometry(1, 1, 8, 2, false);
   g.deleteAttribute('normal'); g.deleteAttribute('uv');
   g = mergeVertices(g, 1e-4);
   const pos = g.getAttribute('position') as THREE.BufferAttribute;
@@ -557,7 +557,7 @@ function coniferTierGeometry(): THREE.BufferGeometry {
 }
 
 function trunkGeometry(): THREE.BufferGeometry {
-  const g = new THREE.CylinderGeometry(0.5, 1, 1, 8, 5, true);
+  const g = new THREE.CylinderGeometry(0.5, 1, 1, 6, 2, true);
   g.translate(0, 0.5, 0);
   const pos = g.getAttribute('position') as THREE.BufferAttribute;
   for (let i = 0; i < pos.count; i++) {
@@ -1261,7 +1261,7 @@ export function buildCampusDetailLayer(nav: NavData): CampusDetailHandle {
   // ════════════════════════════════════════════ 8. Trees
   interface TreeSpec { x: number; z: number; kind: 'broad' | 'conifer'; h: number }
   const trees: TreeSpec[] = [];
-  const MAX_TREES = 330;
+  const MAX_TREES = 180;
   const tryTree = (x: number, z: number, kind: 'broad' | 'conifer', extra?: Partial<FreeOpts>): boolean => {
     if (trees.length >= MAX_TREES) return false;
     const spacing = kind === 'broad' ? 3.4 : 2.4;
@@ -1393,14 +1393,15 @@ export function buildCampusDetailLayer(nav: NavData): CampusDetailHandle {
     im.count = im === trunks ? ti : im === crowns ? ci : ki;
     im.instanceMatrix.needsUpdate = true;
     if (im.instanceColor) im.instanceColor.needsUpdate = true;
-    im.castShadow = true; im.receiveShadow = true;
+    // Vegetation is fill-rate heavy and contributes little to the shadow map.
+    im.castShadow = false; im.receiveShadow = true;
     im.computeBoundingSphere();
     group.add(im);
   }
 
   // ════════════════════════════════════════════ 9. Instanced furniture meshes
   const disposeGeos: THREE.BufferGeometry[] = [trunkGeo, crownGeo, tierGeo];
-  const instanced = (name: string, geo: THREE.BufferGeometry, mat: THREE.Material | THREE.Material[], list: Inst[], cast = true) => {
+  const instanced = (name: string, geo: THREE.BufferGeometry, mat: THREE.Material | THREE.Material[], list: Inst[], cast = false) => {
     disposeGeos.push(geo);
     if (!list.length) return;
     const im = new THREE.InstancedMesh(geo, mat, list.length);

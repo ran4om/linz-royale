@@ -21,7 +21,7 @@ const uiRoot = document.getElementById('ui-root');
 if (!sceneRoot || !uiRoot) throw new Error('LINZ://ROYALE requires #scene-root and #ui-root');
 
 const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(78, 1, 0.1, 1200);
+const camera = new THREE.PerspectiveCamera(78, 1, 0.1, 1800);
 camera.position.set(105, 92, 130);
 camera.lookAt(0, 0, 0);
 let renderer: THREE.WebGLRenderer | null = null;
@@ -30,8 +30,9 @@ try {
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = LIGHTING.exposure;
   renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-  renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+  renderer.shadowMap.type = THREE.PCFShadowMap;
+  renderer.shadowMap.autoUpdate = true;
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, window.innerWidth < 768 ? 1.0 : 1.25));
   renderer.setSize(window.innerWidth, window.innerHeight, false);
   renderer.domElement.className = 'scene-canvas';
   sceneRoot.appendChild(renderer.domElement);
@@ -578,7 +579,7 @@ window.addEventListener('mousedown', (event) => { if (modalOpen()) return; void 
 window.addEventListener('mouseup', (event) => { if (event.button === 0) mouseDown = false; if (event.button === 2) adsDown = false; });
 window.addEventListener('contextmenu', (event) => event.preventDefault());
 window.addEventListener('wheel', (event) => { if (modalOpen() || !game) return; const local = game.getLocalPlayer(); if (!local) return; const slot = ((local.activeSlot + (event.deltaY > 0 ? 1 : 2)) % 3) as WeaponSlot; game.combat.switchSlot(local, slot); });
-window.addEventListener('resize', () => { camera.aspect = window.innerWidth / Math.max(1, window.innerHeight); camera.updateProjectionMatrix(); renderer?.setPixelRatio(Math.min(2, window.devicePixelRatio || 1)); renderer?.setSize(window.innerWidth, window.innerHeight, false); });
+window.addEventListener('resize', () => { camera.aspect = window.innerWidth / Math.max(1, window.innerHeight); camera.updateProjectionMatrix(); renderer?.setPixelRatio(Math.min(window.devicePixelRatio || 1, window.innerWidth < 768 ? 1.0 : 1.25)); renderer?.setSize(window.innerWidth, window.innerHeight, false); });
 
 function updateLobbyCamera(time: number): void { const t = time * 0.00006; const radius = 150; camera.position.set(Math.cos(t) * radius, 72 + Math.sin(t * 0.7) * 14, Math.sin(t) * radius); camera.lookAt(new THREE.Vector3(Math.sin(t * 0.37) * 45, 0, Math.cos(t * 0.31) * 35)); }
 

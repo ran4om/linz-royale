@@ -28,6 +28,12 @@ export class MapLoader implements WorldCollider {
   private readonly raycaster = new THREE.Raycaster();
   private readonly gltfLoader = new GLTFLoader();
   private readonly renderer?: THREE.WebGLRenderer;
+  private readonly gridCellSize = 24;
+  private readonly colliderGrid = new Map<number, NavCollider[]>();
+  private colliderIndices = new Map<NavCollider, number>();
+  private visited = new Uint32Array(0);
+  private visitStamp = 1;
+  private readonly candidateScratch: NavCollider[] = [];
 
   constructor(scene = new THREE.Scene(), navUrl = NAV_DATA_URL, renderer?: THREE.WebGLRenderer) {
     this.scene = scene;
@@ -53,6 +59,12 @@ export class MapLoader implements WorldCollider {
     // The rig owns the only sky, fog, sun, hemi light, rim light and water implementation.
     this.atmosphere = buildAtmosphereRig(this.scene, this.renderer ?? null, nav);
 
+    // Let the browser paint the GLB and sky before generating the procedural layers.
+    await new Promise<void>((resolve) => {
+      const raf = globalThis.requestAnimationFrame;
+      if (raf) raf(() => resolve()); else setTimeout(resolve, 0);
+    });
+
     // Hero buildings go first so their extra colliders protect canopies, steps and roofs.
     this.hero = buildHeroBuildingsLayer(nav, gltf);
     this.scene.add(this.hero.group);
@@ -70,6 +82,7 @@ export class MapLoader implements WorldCollider {
     this.scene.add(this.detail.group);
     nav.colliders.push(...this.detail.extraColliders.map((c, i) => this.toNavCollider(c, `detail_${i}`, 'prop', 'Campus detail')));
     nav.colliders.push(...this.arena.toNavColliders());
+    this.buildSpatialGrid();
 
     this.elapsed = 0;
     return this;
@@ -98,6 +111,7 @@ export class MapLoader implements WorldCollider {
     this.arena?.dispose(); this.arena = undefined;
     if (this.root) { this.root.removeFromParent(); this.root = undefined; }
     this.elapsed = 0;
+    this.colliderGrid.clear(); this.colliderIndices.clear(); this.visited = new Uint32Array(0);
   }
 
   getGroundHeight(x: number, z: number): number {
@@ -106,7 +120,8 @@ export class MapLoader implements WorldCollider {
 
   resolveCircleCollision(x: number, z: number, radius: number, playerY = 0): { x: number; z: number; collided: boolean } {
     let px = x; let pz = z; let collided = false;
-    for (const collider of this.navData.colliders) {
+    const candidates = this.queryGrid(px, pz, radius + 1);
+    for (const collider of candidates) {
       if (collider.kind !== 'building' && collider.kind !== 'wall' && collider.kind !== 'prop' && collider.kind !== 'vehicle') continue;
       if (playerY >= collider.maxY - 0.5 || playerY + 1.8 <= collider.minY) continue;
       const cx = Math.max(collider.minX, Math.min(px, collider.maxX));
@@ -136,7 +151,8 @@ export class MapLoader implements WorldCollider {
     if (d.lengthSq() < 1e-10) return null;
     d.normalize();
     let best: WorldRayHit | null = null;
-    for (const c of this.navData.colliders) {
+    const candidates = this.rayGridCandidates(o, d, maxDist);
+    for (const c of candidates) {
       const hit = this.rayAabb(o, d, c.minX, c.maxX, c.minY, c.maxY, c.minZ, c.maxZ, maxDist);
       if (hit && (!best || hit.distance < best.distance)) best = { ...hit, colliderId: c.id };
     }
@@ -216,13 +232,51 @@ export class MapLoader implements WorldCollider {
           color.rgb = mix(color.rgb, detailed, clamp(fade * 0.72, 0.0, 1.0));
         }
       `;
-      shader.fragmentShader = shader.fragmentShader.replace('#include <map_fragment>', '#include <map_fragment>\n' + detail + '\n  jkuGroundDetail(diffuseColor);');
+      const detailGlobal = detail;
+      shader.fragmentShader = shader.fragmentShader
+        .replace('void main() {', detailGlobal + '\nvoid main() {')
+        .replace('#include <map_fragment>', '#include <map_fragment>\n  jkuGroundDetail(diffuseColor);');
     };
     material.needsUpdate = true;
   }
 
   private toNavCollider(c: CampusAabb, id: string, kind: NavCollider['kind'], name: string): NavCollider {
     return { id, kind, name, minX: c.minX, maxX: c.maxX, minY: c.minY, maxY: c.maxY, minZ: c.minZ, maxZ: c.maxZ };
+  }
+
+  private gridKey(ix: number, iz: number): number { return (ix + 32768) * 65536 + (iz + 32768); }
+  private buildSpatialGrid(): void {
+    this.colliderGrid.clear(); this.colliderIndices.clear();
+    this.visited = new Uint32Array(this.navData.colliders.length);
+    this.navData.colliders.forEach((c, i) => {
+      this.colliderIndices.set(c, i);
+      const minX = Math.floor(c.minX / this.gridCellSize), maxX = Math.floor(c.maxX / this.gridCellSize);
+      const minZ = Math.floor(c.minZ / this.gridCellSize), maxZ = Math.floor(c.maxZ / this.gridCellSize);
+      for (let ix = minX; ix <= maxX; ix++) for (let iz = minZ; iz <= maxZ; iz++) {
+        const key = this.gridKey(ix, iz); let bucket = this.colliderGrid.get(key);
+        if (!bucket) this.colliderGrid.set(key, bucket = []); bucket.push(c);
+      }
+    });
+  }
+  private queryGrid(x: number, z: number, extent: number): NavCollider[] {
+    const out = this.candidateScratch; out.length = 0; const stamp = ++this.visitStamp;
+    const minX = Math.floor((x - extent) / this.gridCellSize), maxX = Math.floor((x + extent) / this.gridCellSize);
+    const minZ = Math.floor((z - extent) / this.gridCellSize), maxZ = Math.floor((z + extent) / this.gridCellSize);
+    for (let ix = minX; ix <= maxX; ix++) for (let iz = minZ; iz <= maxZ; iz++) {
+      const bucket = this.colliderGrid.get(this.gridKey(ix, iz)); if (!bucket) continue;
+      for (const c of bucket) { const i = this.colliderIndices.get(c)!; if (this.visited[i] !== stamp) { this.visited[i] = stamp; out.push(c); } }
+    }
+    return out;
+  }
+  private rayGridCandidates(o: THREE.Vector3, d: THREE.Vector3, maxDist: number): NavCollider[] {
+    const out = this.candidateScratch; out.length = 0; const stamp = ++this.visitStamp;
+    const steps = Math.max(1, Math.ceil(maxDist / (this.gridCellSize * 0.7)));
+    for (let i = 0; i <= steps; i++) {
+      const t = maxDist * i / steps; const bucket = this.colliderGrid.get(this.gridKey(Math.floor((o.x + d.x * t) / this.gridCellSize), Math.floor((o.z + d.z * t) / this.gridCellSize)));
+      if (!bucket) continue;
+      for (const c of bucket) { const n = this.colliderIndices.get(c)!; if (this.visited[n] !== stamp) { this.visited[n] = stamp; out.push(c); } }
+    }
+    return out;
   }
 
   private rayAabb(o: THREE.Vector3, d: THREE.Vector3, minX: number, maxX: number, minY: number, maxY: number, minZ: number, maxZ: number, maxDist: number): WorldRayHit | null {
