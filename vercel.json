@@ -5,7 +5,8 @@
   "outputDirectory": "dist",
   "cleanUrls": true,
   "rewrites": [
-    { "source": "/((?!_app/|assets/|api/|favicon).*)", "destination": "/index.html" }
+    { "source": "/drone", "destination": "/drone.html" },
+    { "source": "/((?!_app/|assets/|api/|drone|favicon).*)", "destination": "/index.html" }
   ],
   "headers": [
     {

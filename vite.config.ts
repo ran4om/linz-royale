@@ -1,5 +1,6 @@
 import { defineConfig, type Plugin, type Connect } from 'vite';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { resolve } from 'node:path';
 
 /**
  * Local WebRTC signaling fallback for LAN playtests (`npm run dev` / `npm run preview`).
@@ -129,6 +130,7 @@ export default defineConfig({
     assetsDir: '_app',
     chunkSizeWarningLimit: 2000,
     rollupOptions: {
+      input: { main: resolve(__dirname, 'index.html'), drone: resolve(__dirname, 'drone.html') },
       output: {
         manualChunks(id) {
           if (id.includes('/node_modules/three/')) return 'three-vendor';
