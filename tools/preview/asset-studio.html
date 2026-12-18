@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width, initial-scale=1.0"/><title>Asset studio</title>
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#8EB7DC;font-family:ui-monospace,monospace}#tag{position:absolute;left:16px;top:12px;color:#0E1012;font-size:12px;letter-spacing:.12em;background:rgba(236,230,218,.75);padding:6px 10px}</style></head>
+<body><div id="tag"></div>
+<script type="module">
+// Front-facing studio with the in-game lighting rig (MapLoader.configureLighting + LIGHTING.exposure).
+// ?scene=operators|states|npcs|devices|closeup
+import * as THREE from 'three';
+import { createCharacterRig } from '/src/assets/CharacterRig.ts';
+import { createSwarmDroneModel, createFirewallDomeModel, createHackNodeModel, createNpcAvatarModel } from '/src/assets/WorldProps.ts';
+const q = new URLSearchParams(location.search), mode = q.get('scene') || 'operators';
+document.getElementById('tag').textContent = `ASSET STUDIO · ${mode.toUpperCase()} · IN-GAME LIGHT 16:40`;
+const scene = new THREE.Scene(); scene.background = new THREE.Color('#8EB7DC');
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1); renderer.setSize(innerWidth, innerHeight); renderer.shadowMap.enabled = true;
+renderer.outputColorSpace = THREE.SRGBColorSpace; renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.0;
+document.body.prepend(renderer.domElement);
+scene.add(new THREE.HemisphereLight('#9CC2E8', '#5A5246', 0.95));
+const sun = new THREE.DirectionalLight('#FFF0D4', 2.8);
+const el = THREE.MathUtils.degToRad(17), az = THREE.MathUtils.degToRad(238);
+sun.position.set(Math.sin(az) * Math.cos(el) * 30, Math.sin(el) * 30, Math.cos(az) * Math.cos(el) * 30);
+sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048); Object.assign(sun.shadow.camera, { left: -12, right: 12, top: 12, bottom: -12, near: 1, far: 80 }); sun.shadow.bias = -0.0004; scene.add(sun);
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(60, 60), new THREE.MeshStandardMaterial({ color: '#B8B2A8', roughness: 0.92 }));
+ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; scene.add(ground);
+const camera = new THREE.PerspectiveCamera(30, innerWidth / innerHeight, 0.05, 200);
+const items = [];
+const add = (o, x, z = 0, ry = 0) => { o.position.set(x, 0, z); o.rotation.y = ry; scene.add(o); items.push(o); return o; };
+if (mode === 'operators' || mode === 'states') {
+  const defs = mode === 'operators'
+    ? [['NOVA', 'compiler_ar', 'idle', 0], ['RACE', 'race_smg', 'aim', 1], ['PATCH', 'hotfix_pistol', 'hack', 2], ['KERNEL', 'stacktrace_dmr', 'run', 3], ['GC', 'gc_shotgun', 'reload', 4]]
+    : [['A', 'compiler_ar', 'sprint', 0], ['B', 'compiler_ar', 'crouch', 1], ['C', 'compiler_ar', 'slide', 2], ['D', 'compiler_ar', 'jump', 3], ['E', 'compiler_ar', 'eliminated', 4]];
+  defs.forEach(([cs, w, st, i]) => { const r = add(createCharacterRig({ callsign: cs, weaponId: w, showHealthplate: true, colorIndex: i + 1 }), (i - 2) * 1.25, 0, 0.35); r.userData.state = st; r.userData.anim = true; });
+  camera.position.set(0.4, 1.35, -8.6); camera.lookAt(0, 1.0, 0);
+} else if (mode === 'closeup') {
+  const r = add(createCharacterRig({ callsign: 'NOVA', weaponId: 'compiler_ar', showHealthplate: true, colorIndex: 1 }), -0.35, 0, 0.5); r.userData.state = q.get('state') || 'aim'; r.userData.anim = true;
+  const r2 = add(createCharacterRig({ callsign: 'PATCH', weaponId: 'race_smg', colorIndex: 3 }), 0.55, 0.3, -0.25); r2.userData.state = 'hack'; r2.userData.anim = true;
+  camera.position.set(0.1, 1.5, -2.6); camera.lookAt(0.1, 1.3, 0);
+} else if (mode === 'npcs') {
+  ['teacher', 'barista', 'sysadmin', 'local'].forEach((role, i) => add(createNpcAvatarModel(role), (i - 1.5) * 1.0, 0, 0.2));
+  add(createCharacterRig({ callsign: 'NOVA', weaponId: 'compiler_ar', colorIndex: 1 }), 2.6, 0.2, 0.3).userData.anim = true;
+  camera.position.set(0.5, 1.3, -7.2); camera.lookAt(0.5, 0.95, 0);
+} else {
+  add(createHackNodeModel('wifi_tower'), -3.2, 1.0, 0.3);
+  add(createHackNodeModel('turret'), -1.4, 0, 0.5);
+  add(createHackNodeModel('tram_grid'), 0.4, 0.2, 0.15);
+  add(createHackNodeModel('server_crate'), 2.1, 0, -0.35);
+  const d = add(createSwarmDroneModel(), 3.5, -0.4, 0.6); d.position.y = 1.5; d.scale.setScalar(1.6);
+  add(createFirewallDomeModel(1.1), 3.9, 1.8);
+  add(createCharacterRig({ callsign: 'SCALE', weaponId: 'compiler_ar', colorIndex: 2 }), -2.3, 0.6, 0.4).userData.anim = true;
+  camera.position.set(0.2, 2.2, -10.5); camera.lookAt(0.2, 1.2, 0);
+}
+let last = performance.now(), t = 0;
+for (let i = 0; i < 150; i++) { t += 1 / 60; for (const o of items) { if (o.userData.anim) o.update(1 / 60, o.userData.state || 'idle'); o.traverse((c) => { if (typeof c.userData.update === 'function') c.userData.update(1 / 60, t); }); } }
+function tick(now) {
+  const dt = Math.min(0.05, (now - last) / 1000); last = now; t += dt;
+  for (const o of items) { if (o.userData.anim) o.update(dt, o.userData.state || 'idle'); o.traverse((c) => { if (typeof c.userData.update === 'function') c.userData.update(dt, t); }); }
+  renderer.render(scene, camera); requestAnimationFrame(tick);
+}
+requestAnimationFrame(tick);
+</script></body></html>

@@ -1,0 +1,9 @@
+{
+  "//": "Proves src/ is browser-safe: no Node types available, same strict flags as the game.",
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "types": [],
+    "noEmit": true
+  },
+  "include": ["src"]
+}

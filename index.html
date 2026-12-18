@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
+    <meta name="theme-color" content="#0E1012" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="description" content="LINZ://ROYALE — an eight-minute programmer battle royale on the JKU Linz campus. Scan the code, join the room, ship or get shipped." />
+    <title>LINZ://ROYALE</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='4' fill='%230E1012'/%3E%3Cpath d='M9 7v18h14' fill='none' stroke='%23F2A33A' stroke-width='3.2'/%3E%3Cpath d='M17 9l6 6-6 6' fill='none' stroke='%23ECE6DA' stroke-width='2.4'/%3E%3C/svg%3E" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=Barlow:wght@400;500;600&family=JetBrains+Mono:wght@400;500;700&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body>
+    <div id="game-root">
+      <!-- three.js renderer canvas mounts here (src/world, src/game) -->
+      <div id="scene-root" aria-hidden="true"></div>
+      <!-- all DOM UI mounts here (src/ui/UIManager) -->
+      <div id="ui-root"></div>
+    </div>
+    <noscript>LINZ://ROYALE needs JavaScript and WebGL.</noscript>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

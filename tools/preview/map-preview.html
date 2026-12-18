@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>JKU Linz Map Preview</title>
+<style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#0e1012}canvas{display:block;width:100%;height:100%}.badge{position:fixed;left:22px;bottom:20px;padding:8px 12px;color:#ece6da;background:rgba(14,16,18,.66);font:12px monospace;letter-spacing:.08em;border:1px solid rgba(236,230,218,.2);pointer-events:none}</style></head>
+<body><div class="badge" id="status">LOADING JKU CAMPUS…</div>
+<script type="module">
+import * as THREE from 'three';
+import { MapLoader } from '/src/world/MapLoader.ts';
+import { CharacterRig } from '/src/assets/CharacterRig.ts';
+
+const renderer = new THREE.WebGLRenderer({antialias:true, preserveDrawingBuffer:true});
+renderer.setPixelRatio(1); renderer.setSize(1280,720,false); renderer.shadowMap.enabled=true; renderer.shadowMap.type=THREE.PCFSoftShadowMap;
+renderer.outputColorSpace=THREE.SRGBColorSpace; renderer.toneMapping=THREE.ACESFilmicToneMapping; renderer.toneMappingExposure=1.08; document.body.appendChild(renderer.domElement);
+const scene=new THREE.Scene(); const camera=new THREE.PerspectiveCamera(48,1280/720,.1,1400);
+const loader=new MapLoader(scene,'/assets/map/jku-nav.json',renderer); const operators=new THREE.Group(); scene.add(operators);
+function repairWaterShaders(){scene.traverse(o=>{const m=o.material;if(!m?.isShaderMaterial||!m.uniforms?.time||!m.vertexShader)return;if(!m.vertexShader.includes('uniform float time'))m.vertexShader='uniform float time;\n'+m.vertexShader;});}
+const shots={
+  'map-01-aerial':{p:[300,185,300],t:[20,0,20],f:40},
+  'map-02-science-park':{p:[330,18,55],t:[195,8,2],f:46},
+  'map-03-jku-pond':{p:[-20,2.4,-72],t:[-66,7,-24],f:48},
+  'map-04-campus-plaza':{p:[-4,1.7,66],t:[-48,5,28],f:52}
+};
+function aim(p,t){camera.position.set(...p); camera.lookAt(...t); camera.fov=shots[window.__shot]?.f??48; camera.updateProjectionMatrix();}
+function addOperators(){
+  const specs=[[-27,0.02,48,'ALPHA',0x4fb7b0],[-13,0.02,61,'BRAVO',0xf2a33a],[-47,0.02,55,'CHARLIE',0xe5484d]];
+  for(const [x,y,z,c,color] of specs){const r=new CharacterRig({callsign:c,teamColor:color,weaponId:'carbine',showHealthplate:true});r.position.set(x,y,z);r.rotation.y=Math.PI*.7;operators.add(r);}
+}
+window.setShot=(name)=>{if(!shots[name]) throw new Error('Unknown shot '+name);window.__shot=name; aim(shots[name].p,shots[name].t); document.getElementById('status').textContent=name.toUpperCase()+'  •  JKU LINZ';};
+window.mapPreviewReady=false;
+(async()=>{try{await loader.load(); repairWaterShaders(); addOperators(); window.setShot('map-01-aerial'); window.mapPreviewReady=true; document.getElementById('status').textContent='MAP READY  •  JKU LINZ';}catch(e){document.getElementById('status').textContent='LOAD ERROR'; console.error(e);}})();
+let last=performance.now(); function frame(now){const dt=Math.min(.05,(now-last)/1000);last=now; loader.update(dt); operators.children.forEach((r,i)=>r.update(dt,i===1?'aim':'idle')); renderer.render(scene,camera); requestAnimationFrame(frame);} requestAnimationFrame(frame);
+</script></body></html>

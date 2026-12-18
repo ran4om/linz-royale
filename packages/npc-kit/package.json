@@ -1,0 +1,48 @@
+{
+  "name": "jku-br-npc-kit",
+  "version": "0.1.0",
+  "description": "NPC & world-interaction kit for JKU Battle Royale (Linz): shared contracts, OpenAI Realtime tools, a WebSocket bridge, and a zero-key local fallback.",
+  "license": "UNLICENSED",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./contracts": {
+      "types": "./dist/contracts.d.ts",
+      "import": "./dist/contracts.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "src",
+    "examples",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "prepare": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.browser.json",
+    "test": "tsc -p tsconfig.build.json && tsc -p tsconfig.test.json && node --test \".test-build/test/*.test.js\"",
+    "relay": "npm run build && node examples/realtime-relay-server.mjs",
+    "relay:mock": "npm run build && node examples/realtime-relay-server.mjs --mock",
+    "chat": "npm run build && node examples/chat-cli.mjs",
+    "check": "npm run typecheck && npm test"
+  },
+  "dependencies": {
+    "ws": "^8.23.4"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/ws": "^8.18.2",
+    "typescript": "^7.1.2"
+  }
+}
