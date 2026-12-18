@@ -156,6 +156,13 @@ export class NetworkManager {
   }
 
   /** Host starts the authoritative match and sends the initial world state. */
+  updateSettings(settings: MatchSettings): void {
+    if (this.mode !== 'host' || !this.lobbyState) return;
+    this.lobbyState.settings = { ...this.lobbyState.settings, ...settings };
+    this.emitLobby();
+    this.transport.broadcast({ type: 'lobby', lobby: this.lobbyState });
+  }
+
   startMatch(players: PlayerState[], loot: LootItem[], hackNodes: HackNode[], settings?: MatchSettings, startsAt = Date.now() + NET.countdownSeconds * 1000): void {
     if (this.mode !== 'host' || !this.lobbyState) throw new Error('Only a host can start a match');
     this.lobbyState.status = 'host';

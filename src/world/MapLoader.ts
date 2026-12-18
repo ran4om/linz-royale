@@ -1,8 +1,12 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { LIGHTING, NAV_DATA_URL, PALETTE } from '../shared/constants';
-import type { LandmarkId, NavData, Vec3 } from '../shared/types';
+import { NAV_DATA_URL } from '../shared/constants';
+import type { LandmarkId, NavCollider, NavData, Vec3 } from '../shared/types';
 import type { WorldCollider, WorldRayHit } from '../game/WorldQuery';
+import { buildAtmosphereRig, type AtmosphereHandle } from './AtmosphereRig';
+import { buildHeroBuildingsLayer, type HeroBuildingsHandle } from './HeroBuildingsLayer';
+import { buildCampusDetailLayer, type CampusDetailHandle, type CampusAabb } from './CampusDetailLayer';
+import { buildTacticalArenaLayer, type TacticalArenaHandle } from './TacticalArenaLayer';
 
 const EMPTY_NAV = {
   origin: { lat: 48.3364, lon: 14.3212 },
@@ -16,7 +20,11 @@ export class MapLoader implements WorldCollider {
   readonly navUrl: string;
   private navData: NavData = EMPTY_NAV;
   private root?: THREE.Object3D;
-  private waterMaterials: Array<{ material: THREE.ShaderMaterial; time: { value: number } }> = [];
+  private atmosphere?: AtmosphereHandle;
+  private hero?: HeroBuildingsHandle;
+  private detail?: CampusDetailHandle;
+  private arena?: TacticalArenaHandle;
+  private elapsed = 0;
   private readonly raycaster = new THREE.Raycaster();
   private readonly gltfLoader = new GLTFLoader();
   private readonly renderer?: THREE.WebGLRenderer;
@@ -25,11 +33,10 @@ export class MapLoader implements WorldCollider {
     this.scene = scene;
     this.navUrl = navUrl;
     this.renderer = renderer;
-    this.configureLighting();
-    if (renderer) this.addPmremSky(renderer);
   }
 
   async load(): Promise<this> {
+    this.dispose();
     const [nav, gltf] = await Promise.all([
       fetch(this.navUrl).then(async (response) => {
         if (!response.ok) throw new Error(`Unable to load navigation data (${response.status})`);
@@ -37,27 +44,71 @@ export class MapLoader implements WorldCollider {
       }),
       new Promise<THREE.Group>((resolve, reject) => this.gltfLoader.load('/assets/map/jku-campus.glb', (result) => resolve(result.scene), undefined, reject)),
     ]);
+
     this.navData = nav;
     this.root = gltf;
     this.prepareMaterials(gltf);
-    this.addRuntimeCampusDetails();
     this.scene.add(gltf);
+
+    // The rig owns the only sky, fog, sun, hemi light, rim light and water implementation.
+    this.atmosphere = buildAtmosphereRig(this.scene, this.renderer ?? null, nav);
+
+    // Hero buildings go first so their extra colliders protect canopies, steps and roofs.
+    this.hero = buildHeroBuildingsLayer(nav, gltf);
+    this.scene.add(this.hero.group);
+    nav.colliders.push(...this.hero.extraColliders);
+
+    // Campus detail is planned against the original nav plus hero footprints.
+    this.detail = buildCampusDetailLayer(nav);
+
+    // Arena planning avoids detail footprints. It also hides instanced props that would z-fight
+    // with containers and stage pieces before those detail colliders are committed to nav.
+    this.arena = buildTacticalArenaLayer(nav, { avoid: this.detail.extraColliders });
+    this.scene.add(this.arena.group);
+    const keptDetailColliders = this.arena.clearOverlaps(this.detail.group, this.detail.extraColliders);
+    this.detail.extraColliders.splice(0, this.detail.extraColliders.length, ...keptDetailColliders);
+    this.scene.add(this.detail.group);
+    nav.colliders.push(...this.detail.extraColliders.map((c, i) => this.toNavCollider(c, `detail_${i}`, 'prop', 'Campus detail')));
+    nav.colliders.push(...this.arena.toNavColliders());
+
+    this.elapsed = 0;
     return this;
   }
 
   /** Allows a host to provide already-fetched nav data in tests or offline mode. */
   setNavData(nav: NavData): this { this.navData = nav; return this; }
 
-  update(dt: number): void {
-    for (const water of this.waterMaterials) water.time.value += Math.max(0, dt);
+  /** Smoothly changes the atmosphere preset, for example `sunny_linz` or `danube_fog`. */
+  setWeather(condition: string): void { this.atmosphere?.setWeather?.(condition); }
+
+  /** Per-frame world animation. The camera argument is optional for existing callers. */
+  update(dt: number, cameraPos?: THREE.Vector3): void {
+    const step = Math.max(0, dt);
+    this.elapsed += step;
+    this.atmosphere?.update(step, this.elapsed, cameraPos);
+    this.hero?.update(step, this.elapsed);
+    this.detail?.update(step, this.elapsed);
+    this.arena?.update(step, this.elapsed);
   }
 
-  getGroundHeight(_x: number, _z: number): number { return 0; }
+  dispose(): void {
+    this.atmosphere?.dispose(); this.atmosphere = undefined;
+    this.hero?.dispose(); this.hero = undefined;
+    this.detail?.dispose(); this.detail = undefined;
+    this.arena?.dispose(); this.arena = undefined;
+    if (this.root) { this.root.removeFromParent(); this.root = undefined; }
+    this.elapsed = 0;
+  }
 
-  resolveCircleCollision(x: number, z: number, radius: number, _playerY = 0): { x: number; z: number; collided: boolean } {
+  getGroundHeight(x: number, z: number): number {
+    return this.arena?.groundHeightAt(x, z) ?? 0;
+  }
+
+  resolveCircleCollision(x: number, z: number, radius: number, playerY = 0): { x: number; z: number; collided: boolean } {
     let px = x; let pz = z; let collided = false;
     for (const collider of this.navData.colliders) {
-      if (collider.kind !== 'building' && collider.kind !== 'wall' && collider.kind !== 'prop') continue;
+      if (collider.kind !== 'building' && collider.kind !== 'wall' && collider.kind !== 'prop' && collider.kind !== 'vehicle') continue;
+      if (playerY >= collider.maxY - 0.5 || playerY + 1.8 <= collider.minY) continue;
       const cx = Math.max(collider.minX, Math.min(px, collider.maxX));
       const cz = Math.max(collider.minZ, Math.min(pz, collider.maxZ));
       const dx = px - cx; const dz = pz - cz; const d2 = dx * dx + dz * dz;
@@ -89,10 +140,17 @@ export class MapLoader implements WorldCollider {
       const hit = this.rayAabb(o, d, c.minX, c.maxX, c.minY, c.maxY, c.minZ, c.maxZ, maxDist);
       if (hit && (!best || hit.distance < best.distance)) best = { ...hit, colliderId: c.id };
     }
-    return best;
+    if (best) return best;
+    this.raycaster.set(o, d);
+    this.raycaster.far = maxDist;
+    const hits = this.raycaster.intersectObject(this.scene, true);
+    const hit = hits[0];
+    return hit ? { distance: hit.distance, point: hit.point, normal: hit.face?.normal } : null;
   }
 
   isInWater(x: number, z: number): boolean {
+    // The Teichwerk deck and pier are intentionally walkable, even though they overlap the pond polygon.
+    if (x >= -44 && x <= -28 && z >= -47.5 && z <= -38.5) return false;
     return this.navData.waterZones.some((zone) => this.pointInPolygon(x, z, zone.polygon));
   }
 
@@ -107,61 +165,6 @@ export class MapLoader implements WorldCollider {
 
   getNavData(): NavData { return this.navData; }
 
-  private configureLighting(): void {
-    this.scene.background = new THREE.Color('#8EB7DC');
-    this.scene.fog = new THREE.FogExp2('#C8D4DE', 0.0011);
-    this.scene.add(new THREE.HemisphereLight('#9CC2E8', '#5A5246', 0.95));
-    const sun = new THREE.DirectionalLight('#FFF0D4', 2.8);
-    const elevation = THREE.MathUtils.degToRad(LIGHTING.sunElevation);
-    const azimuth = THREE.MathUtils.degToRad(LIGHTING.sunAzimuth);
-    sun.position.set(Math.sin(azimuth) * Math.cos(elevation) * 260, Math.sin(elevation) * 260, Math.cos(azimuth) * Math.cos(elevation) * 260);
-    sun.castShadow = true;
-    sun.shadow.mapSize.set(2048, 2048);
-    sun.shadow.camera.near = 1; sun.shadow.camera.far = 900;
-    this.scene.add(sun);
-    this.addSkyDome();
-  }
-
-  private addSkyDome(): void {
-    const dome = new THREE.Mesh(
-      new THREE.SphereGeometry(900, 48, 24),
-      new THREE.ShaderMaterial({
-        side: THREE.BackSide,
-        depthWrite: false,
-        uniforms: {
-          zenith: { value: new THREE.Color('#3E6EA8') },
-          mid: { value: new THREE.Color('#8EB7DC') },
-          horizon: { value: new THREE.Color('#E8D3B8') },
-          sunDirection: { value: new THREE.Vector3(-0.45, 0.35, 0.82).normalize() },
-        },
-        vertexShader: 'varying vec3 vWorld; void main(){vWorld=(modelMatrix*vec4(position,1.0)).xyz; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}',
-        fragmentShader: `uniform vec3 zenith; uniform vec3 mid; uniform vec3 horizon; uniform vec3 sunDirection; varying vec3 vWorld;
-          void main(){vec3 direction=normalize(vWorld); float h=clamp(direction.y*0.5+0.5,0.0,1.0); vec3 color=mix(horizon,mid,smoothstep(0.0,0.42,h)); color=mix(color,zenith,smoothstep(0.42,1.0,h)); float sun=pow(max(dot(direction,sunDirection),0.0),420.0); color+=vec3(1.0,0.74,0.42)*sun*0.75; gl_FragColor=vec4(color,1.0);}`,
-      }),
-    );
-    dome.renderOrder = -1000;
-    this.scene.add(dome);
-  }
-
-  private addPmremSky(renderer: THREE.WebGLRenderer): void {
-    const sky = new THREE.Scene();
-    sky.background = new THREE.Color('#8EB7DC');
-    const dome = new THREE.Mesh(
-      new THREE.SphereGeometry(900, 32, 16),
-      new THREE.ShaderMaterial({
-        side: THREE.BackSide,
-        uniforms: { zenith: { value: new THREE.Color('#3E6EA8') }, mid: { value: new THREE.Color('#8EB7DC') }, horizon: { value: new THREE.Color('#E8D3B8') } },
-        vertexShader: 'varying vec3 vWorld; void main(){vWorld=(modelMatrix*vec4(position,1.0)).xyz; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}',
-        fragmentShader: 'uniform vec3 zenith; uniform vec3 mid; uniform vec3 horizon; varying vec3 vWorld; void main(){float t=clamp(normalize(vWorld).y*.5+.5,0.0,1.0); vec3 c=mix(horizon,mid,smoothstep(0.0,.42,t)); c=mix(c,zenith,smoothstep(.42,1.0,t)); gl_FragColor=vec4(c,1.0);}',
-      }),
-    );
-    sky.add(dome);
-    const pmrem = new THREE.PMREMGenerator(renderer);
-    const environment = pmrem.fromScene(sky).texture;
-    this.scene.environment = environment;
-    pmrem.dispose();
-  }
-
   private prepareMaterials(root: THREE.Object3D): void {
     root.traverse((object) => {
       const mesh = object as THREE.Mesh;
@@ -169,43 +172,67 @@ export class MapLoader implements WorldCollider {
       mesh.castShadow = true; mesh.receiveShadow = true;
       const material = mesh.material as THREE.MeshStandardMaterial;
       if (!material || !material.isMeshStandardMaterial) return;
-      if (mesh.name.toLowerCase().includes('water')) {
-        const shaderMaterial = new THREE.ShaderMaterial({
-          uniforms: { time: { value: 0 }, tint: { value: new THREE.Color('#2B7681') } },
-          vertexShader: 'uniform float time; varying vec2 vUv; void main(){vUv=uv; vec3 p=position; p.y += sin(p.x*0.16 + time*1.6)*0.035 + cos(p.z*0.12 + time)*0.025; gl_Position=projectionMatrix*modelViewMatrix*vec4(p,1.0);}',
-          fragmentShader: 'uniform float time; uniform vec3 tint; varying vec2 vUv; void main(){float ripple=.5+.5*sin(vUv.x*42.0+time*1.4)+.25*sin(vUv.y*31.0-time); vec3 color=mix(tint,vec3(.11,.42,.49),clamp(ripple*.22,0.0,.32)); gl_FragColor=vec4(color,.84);}',
-          transparent: true, depthWrite: false,
-        });
-        mesh.material = shaderMaterial;
-        this.waterMaterials.push({ material: shaderMaterial, time: shaderMaterial.uniforms.time });
-      }
+      const name = mesh.name.toLowerCase();
+      if (name === 'ground' || name === 'ground_apron' || name.includes('terrain')) this.installGroundDetailShader(material);
     });
   }
 
-  private addRuntimeCampusDetails(): void {
-    const trunk = new THREE.Mesh(new THREE.CylinderGeometry(.13, .2, 2.6, 8), new THREE.MeshStandardMaterial({ color: '#50351f', roughness: .95 }));
-    const crown = new THREE.Mesh(new THREE.IcosahedronGeometry(1.45, 1), new THREE.MeshStandardMaterial({ color: '#315f2b', roughness: .9 }));
-    const points = this.navData.spawnPoints.filter((point, index) => index % 3 === 0 && !this.navData.waterZones.some((zone) => this.pointInPolygon(point.x, point.z, zone.polygon)) && !this.navData.colliders.some((collider) => collider.kind === 'building' && point.x > collider.minX - 2 && point.x < collider.maxX + 2 && point.z > collider.minZ - 2 && point.z < collider.maxZ + 2)).slice(0, 18);
-    const trunks = new THREE.InstancedMesh(trunk.geometry, trunk.material, points.length);
-    const crowns = [0.82, 1.0, 0.74].map((scale) => new THREE.InstancedMesh(crown.geometry, (crown.material as THREE.MeshStandardMaterial).clone(), points.length));
-    (crowns[0].material as THREE.MeshStandardMaterial).color.set('#396f32');
-    (crowns[1].material as THREE.MeshStandardMaterial).color.set('#2f642c');
-    (crowns[2].material as THREE.MeshStandardMaterial).color.set('#4b7f36');
-    const matrix = new THREE.Matrix4();
-    points.forEach((point, index) => {
-      const scale = 0.8 + (index % 3) * .12;
-      matrix.compose(new THREE.Vector3(point.x, 1.3 * scale, point.z), new THREE.Quaternion(), new THREE.Vector3(scale, scale, scale)); trunks.setMatrixAt(index, matrix);
-      crowns.forEach((mesh, crownIndex) => { const crownScale = scale * [0.82, 1.0, 0.74][crownIndex]; matrix.compose(new THREE.Vector3(point.x, (2.65 + crownIndex * 1.02) * scale, point.z), new THREE.Quaternion(), new THREE.Vector3(crownScale, crownScale, crownScale)); mesh.setMatrixAt(index, matrix); });
-    });
-    trunks.instanceMatrix.needsUpdate = true; crowns.forEach((mesh) => { mesh.instanceMatrix.needsUpdate = true; mesh.castShadow = true; });
-    trunks.castShadow = true; this.scene.add(trunks, ...crowns);
+  private installGroundDetailShader(material: THREE.MeshStandardMaterial): void {
+    if (material.userData.jkuGroundDetail) return;
+    material.userData.jkuGroundDetail = true;
+    material.onBeforeCompile = (shader) => {
+      shader.vertexShader = shader.vertexShader
+        .replace('void main() {', 'varying vec3 vJkuGroundWorldPos;\nvoid main() {')
+        .replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\n  vJkuGroundWorldPos = worldPosition.xyz;');
+      const detail = /* glsl */ `
+        varying vec3 vJkuGroundWorldPos;
+        float jkuHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+        float jkuNoise(vec2 p) {
+          vec2 i = floor(p), f = fract(p);
+          f = f * f * (3.0 - 2.0 * f);
+          float a = jkuHash(i), b = jkuHash(i + vec2(1.0, 0.0));
+          float c = jkuHash(i + vec2(0.0, 1.0)), d = jkuHash(i + vec2(1.0, 1.0));
+          return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+        }
+        void jkuGroundDetail(inout vec4 color) {
+          vec2 p = vJkuGroundWorldPos.xz;
+          float luma = dot(color.rgb, vec3(0.299, 0.587, 0.114));
+          float sat = max(color.r, max(color.g, color.b)) - min(color.r, min(color.g, color.b));
+          float grass = smoothstep(0.0, 0.09, color.g - color.r * 1.03) * smoothstep(0.0, 0.09, color.g - color.b * 1.06);
+          float asphalt = (1.0 - grass) * (1.0 - smoothstep(0.30, 0.42, luma)) * (1.0 - smoothstep(0.08, 0.22, sat));
+          float paver = max(0.0, 1.0 - grass - asphalt);
+          float fade = 1.0 - smoothstep(4.0, 65.0, distance(cameraPosition.xz, p));
+          float grain = jkuNoise(p * 4.5) * 0.5 + jkuNoise(p * 17.0) * 0.3 + jkuNoise(p * 64.0) * 0.2;
+          float blades = 0.5 + 0.5 * sin(p.x * 31.0 + sin(p.y * 3.7) * 2.0) * sin(p.y * 27.0);
+          vec3 grassCol = color.rgb * (0.78 + 0.28 * grain + 0.08 * blades);
+          float aggregate = smoothstep(0.52, 0.72, jkuNoise(p * 15.0) + 0.22 * jkuNoise(p * 46.0));
+          vec3 asphaltCol = color.rgb * (0.78 + 0.24 * grain) + vec3(0.14) * aggregate;
+          vec2 tile = p * 0.92;
+          vec2 f = fract(tile);
+          float edge = min(min(f.x, 1.0 - f.x), min(f.y, 1.0 - f.y));
+          float grout = 1.0 - smoothstep(0.025, 0.075, edge);
+          vec3 stoneCol = color.rgb * (0.86 + 0.22 * grain) * (1.0 - 0.16 * grout) + vec3(0.04) * grout;
+          vec3 detailed = grassCol * grass + asphaltCol * asphalt + stoneCol * paver;
+          color.rgb = mix(color.rgb, detailed, clamp(fade * 0.72, 0.0, 1.0));
+        }
+      `;
+      shader.fragmentShader = shader.fragmentShader.replace('#include <map_fragment>', '#include <map_fragment>\n' + detail + '\n  jkuGroundDetail(diffuseColor);');
+    };
+    material.needsUpdate = true;
+  }
+
+  private toNavCollider(c: CampusAabb, id: string, kind: NavCollider['kind'], name: string): NavCollider {
+    return { id, kind, name, minX: c.minX, maxX: c.maxX, minY: c.minY, maxY: c.maxY, minZ: c.minZ, maxZ: c.maxZ };
   }
 
   private rayAabb(o: THREE.Vector3, d: THREE.Vector3, minX: number, maxX: number, minY: number, maxY: number, minZ: number, maxZ: number, maxDist: number): WorldRayHit | null {
     let tmin = 0; let tmax = maxDist;
     for (const [origin, direction, min, max] of [[o.x, d.x, minX, maxX], [o.y, d.y, minY, maxY], [o.z, d.z, minZ, maxZ]] as Array<[number, number, number, number]>) {
       if (Math.abs(direction) < 1e-8) { if (origin < min || origin > max) return null; continue; }
-      let a = (min - origin) / direction; let b = (max - origin) / direction; if (a > b) [a, b] = [b, a]; tmin = Math.max(tmin, a); tmax = Math.min(tmax, b); if (tmin > tmax) return null;
+      let a = (min - origin) / direction; let b = (max - origin) / direction;
+      if (a > b) [a, b] = [b, a];
+      tmin = Math.max(tmin, a); tmax = Math.min(tmax, b);
+      if (tmin > tmax) return null;
     }
     const point = o.clone().addScaledVector(d, tmin);
     return { distance: tmin, point, normal: undefined };

@@ -7,6 +7,7 @@ import { NAV_DATA_URL } from '../shared/constants';
 import type { UIManager } from './UIManager';
 
 export async function runUiPreview(ui: UIManager, mode: string): Promise<void> {
+  if (mode === 'lobby') return; // the plain start screen, no synthetic data
   if (mode === 'lobby-room') {
     ui.lobby.setRoom(
       {

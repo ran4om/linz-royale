@@ -6,7 +6,6 @@ import type {
   NavData,
   NpcDialogueEvent,
   Vec3,
-  WeaponClass,
   WeaponId,
 } from '../shared/types';
 import {
@@ -22,19 +21,13 @@ import {
 import { bearingTo, landmarkById, yawToBearing } from '../shared/nav';
 import { el, escapeHtml, formatClock, q, replay, setStyle, setText, toggle } from './dom';
 
-/** Side-profile silhouettes, viewBox 0 0 120 36, filled with currentColor. */
-const SILHOUETTE: Record<WeaponClass, string> = {
-  ar: 'M2 12l18-1 2 3v1h22V6h18v4h20l2 3h20v2h14v2h-14v2H82l-8 2H64l-1 11-7 1-4-12h-4l-6 8-6-1 2-8H22v1L6 24l-4-2z',
-  smg: 'M14 12h8l2-2h40l2 3h18v2h10v2H84v3H66l-4 2-1 11-7 1-1-12h-5l-5 9-6-1 3-10H26l-2 2H14l-2-4h-6l-2-3h6z',
-  dmr: 'M2 13l20-2 2 3h20V9h-2V5h30v4h-2v4h14l2 2h32v2H86l-2 2H66l-2 1-1 9-7 1-2-9h-4l-6 7-6-1 2-7H24l-2 2-18 2-2-2z',
-  shotgun: 'M2 14l22-3 2 3h58l2-2h34v3H86v3h20v3H84l-2 2H56l-10 7-6-1 6-8H26l-4 2L4 23 2 21z',
-  pistol: 'M34 10h48l2 3v5H66l-3 2-2 12-11 1 1-13h-6l-2 3h-6l-1-4h-4v-9z',
-};
-
 const MAP_VIEW_METRES = 230;
 const STATIC_PX_PER_M = 2;
 const FEED_TTL = 7000;
-const MAX_FEED = 5;
+const MAX_FEED = 3;
+/** A landmark names the heading when it sits within this many degrees of the view direction. */
+const HEADING_CONE = 28;
+const CARDINALS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
 
 interface Hud3DProjector {
   (world: Vec3): { x: number; y: number; visible: boolean } | null;
@@ -43,6 +36,9 @@ interface Hud3DProjector {
 /**
  * In-match HUD. Feed it a `HudFrame` every rendered frame via `update()`, plus
  * event calls (hitmarker, damageNumber, pushKill…) as things happen.
+ *
+ * Layout: match pill top-centre, minimap top-left, feed top-right,
+ * vitals bottom-left, weapon + ability bottom-right, [E] prompt bottom-centre.
  */
 export class HudUI {
   readonly root: HTMLElement;
@@ -64,6 +60,8 @@ export class HudUI {
   private feed: Array<{ entry: KillFeedEntry; node: HTMLElement; born: number }> = [];
   private subtitleTimer = 0;
   private projector: Hud3DProjector | null = null;
+  private roomCode: string | null = null;
+  private landmarks: Array<{ short: string; x: number; z: number }> = [];
 
   // refs
   private xhair!: HTMLElement;
@@ -75,37 +73,32 @@ export class HudUI {
   private fxStorm!: HTMLElement;
   private fxHit!: HTMLElement;
   private stormWarn!: HTMLElement;
-  private compassStrip!: HTMLElement;
-  private compassPins!: HTMLElement;
-  private bearingEl!: HTMLElement;
   private aliveEl!: HTMLElement;
+  private killsSeg!: HTMLElement;
   private killsEl!: HTMLElement;
-  private stormBox!: HTMLElement;
+  private stormSeg!: HTMLElement;
   private stormK!: HTMLElement;
   private stormV!: HTMLElement;
+  private headingEl!: HTMLElement;
   private minimap!: HTMLCanvasElement;
   private minimapMeta!: HTMLElement;
   private roomBadge!: HTMLElement;
-  private fpsEl!: HTMLElement;
-  private pingEl!: HTMLElement;
   private feedEl!: HTMLElement;
   private hpNum!: HTMLElement;
   private shieldNum!: HTMLElement;
   private hpBar!: HTMLElement;
   private hpFill!: HTMLElement;
   private hpGhost!: HTMLElement;
-  private shieldCells!: HTMLElement;
+  private shieldRow!: HTMLElement;
+  private shieldFill!: HTMLElement;
   private stamina!: HTMLElement;
-  private cpuBadge!: HTMLElement;
-  private abilityCard!: HTMLElement;
-  private abilityProg!: SVGCircleElement;
-  private abilityCd!: HTMLElement;
-  private abilityGlyph!: HTMLElement;
+  private abilityPill!: HTMLElement;
+  private abilityFill!: HTMLElement;
   private abilityName!: HTMLElement;
-  private abilityCharges!: HTMLElement;
-  private weaponSil!: HTMLElement;
+  private abilityCd!: HTMLElement;
+  private patchPill!: HTMLElement;
+  private patchLoad!: HTMLElement;
   private weaponName!: HTMLElement;
-  private weaponModel!: HTMLElement;
   private weaponMode!: HTMLElement;
   private magEl!: HTMLElement;
   private reserveEl!: HTMLElement;
@@ -118,7 +111,6 @@ export class HudUI {
   private promptKey!: HTMLElement;
   private promptProg!: HTMLElement;
   private subtitle!: HTMLElement;
-  private landmarkPins: Array<{ id: string; short: string; x: number; z: number; node: HTMLElement; dist: HTMLElement }> = [];
 
   constructor(parent: HTMLElement) {
     this.root = el('section', 'hud');
@@ -126,7 +118,6 @@ export class HudUI {
     this.root.innerHTML = this.template();
     parent.appendChild(this.root);
     this.bind();
-    this.buildCompass();
     this.hide();
   }
 
@@ -147,7 +138,11 @@ export class HudUI {
   setNavData(nav: NavData): void {
     this.nav = nav;
     this.buildStaticMap();
-    this.buildLandmarkPins();
+    this.landmarks = [];
+    for (const c of COMPASS_LANDMARKS) {
+      const lm = landmarkById(nav, c.id);
+      if (lm) this.landmarks.push({ short: c.short, x: lm.x, z: lm.z });
+    }
   }
 
   setHackNodes(nodes: HackNode[]): void {
@@ -173,8 +168,9 @@ export class HudUI {
   }
 
   setRoomCode(code: string | null): void {
+    this.roomCode = code;
     this.roomBadge.hidden = !code;
-    if (code) setText(this.roomBadge, code);
+    if (code) setText(this.roomBadge, `Room ${code}`);
   }
 
   /** Optional: lets the HUD place floating numbers from world positions itself. */
@@ -189,15 +185,12 @@ export class HudUI {
     this.updateCrosshair(f);
     this.updateVitals(f, prev);
     this.updateLoadout(f);
-    this.updateCompass(f);
-    this.updateMatchStrip(f);
+    this.updateMatchPill(f);
     this.updatePrompt(f);
     this.updateEffects(f);
     this.drawMinimap(f);
     this.updateFeed(performance.now());
-    if (f.fps != null) setText(this.fpsEl, `${Math.round(f.fps)} fps`);
-    if (f.pingMs != null) setText(this.pingEl, `${Math.round(f.pingMs)} ms`);
-    this.pingEl.hidden = f.pingMs == null;
+    if (this.roomCode) setText(this.roomBadge, f.pingMs != null ? `Room ${this.roomCode} · ${Math.round(f.pingMs)} ms` : `Room ${this.roomCode}`);
     this.lastKills = f.kills;
   }
 
@@ -210,7 +203,7 @@ export class HudUI {
 
   /**
    * Floating damage number. Pass screen pixels, or a world point when a projector is set.
-   * `shield` colours it blue (damage absorbed by armor); `broke` adds a SHIELD BROKEN tag.
+   * `shield` colours it blue (damage absorbed by armor); `broke` adds a "Shield broken" tag.
    */
   damageNumber(
     at: { x: number; y: number } | Vec3,
@@ -224,7 +217,7 @@ export class HudUI {
       pos = p;
     } else pos = at;
     const spawn = (text: string, cls: string, dy = 0) => {
-      const n = el('span', `dmg ${cls}`, text);
+      const n = el('span', `dmg ${cls}`, escapeHtml(text));
       n.style.setProperty('--x', `${pos!.x + (Math.random() * 16 - 8)}px`);
       n.style.setProperty('--y', `${pos!.y - 18 + dy}px`);
       n.style.setProperty('--dx', `${Math.random() * 24 - 12}px`);
@@ -233,7 +226,7 @@ export class HudUI {
       if (this.dmgLayer.childElementCount > 24) this.dmgLayer.firstElementChild?.remove();
     };
     spawn(String(Math.round(amount)), opts.headshot ? 'is-head' : opts.shield ? 'is-shield' : '');
-    if (opts.broke) spawn('SHIELD BROKEN', 'is-break', -18);
+    if (opts.broke) spawn('Shield broken', 'is-break', -20);
   }
 
   /** Incoming damage from a world position (uses last frame's player pose). */
@@ -255,16 +248,13 @@ export class HudUI {
     replay(this.fxHit);
   }
 
-  /**
-   * The signature beat: every elimination is a build that passed.
-   * Shows under the crosshair for ~1.9s.
-   */
+  /** Elimination beat under the crosshair: victim name, plus "build #n passed". ~1.9s. */
   killConfirm(victimName: string, detail?: { headshot?: boolean; distance?: number; weaponId?: WeaponId }): void {
     const n = (this.last?.kills ?? this.lastKills) || 1;
-    const bits = [`✓ build #${n} passed`];
+    const bits = [`Build #${n} passed`];
     if (detail?.distance != null) bits.push(`${Math.round(detail.distance)} m`);
     if (detail?.headshot) bits.push('headshot');
-    this.killEl.innerHTML = `<span class="kill-confirm__build">${escapeHtml(bits.join(' · '))}</span><span class="kill-confirm__name">${escapeHtml(victimName)}</span>`;
+    this.killEl.innerHTML = `<span class="kill-confirm__name">${escapeHtml(victimName)}</span><span class="kill-confirm__build">${escapeHtml(bits.join(' · '))}</span>`;
     replay(this.killEl);
     this.hitmarker('kill');
   }
@@ -277,7 +267,7 @@ export class HudUI {
     let headCls = '';
     switch (c.kind) {
       case 'weapon':
-        how = `${WEAPONS[c.weaponId].codename}${c.headshot ? ' ◎' : ''} ${Math.round(c.distance)}m`;
+        how = WEAPONS[c.weaponId].codename;
         headCls = c.headshot ? ' is-head' : '';
         break;
       case 'ability':
@@ -287,15 +277,15 @@ export class HudUI {
         how = HACK_NODES[c.nodeType].label;
         break;
       case 'storm':
-        how = 'lost to the outage';
+        how = 'storm';
         break;
       case 'fall':
-        how = 'gravity.exe';
+        how = 'fall';
         break;
     }
     li.innerHTML = entry.killerName
-      ? `<span>${escapeHtml(entry.killerName)}</span><span class="killfeed__how${headCls}">${escapeHtml(how)}</span><span class="killfeed__victim">${escapeHtml(entry.victimName)}</span>`
-      : `<span class="killfeed__victim">${escapeHtml(entry.victimName)}</span><span class="killfeed__how">${escapeHtml(how)}</span>`;
+      ? `<span class="killfeed__killer">${escapeHtml(entry.killerName)}</span><span class="killfeed__how${headCls}">${escapeHtml(how)}</span><span class="killfeed__victim">${escapeHtml(entry.victimName)}</span>`
+      : `<span class="killfeed__how">${escapeHtml(how)}</span><span class="killfeed__victim">${escapeHtml(entry.victimName)}</span>`;
     this.feedEl.prepend(li);
     this.feed.unshift({ entry, node: li, born: performance.now() });
     while (this.feed.length > MAX_FEED) this.feed.pop()!.node.remove();
@@ -335,7 +325,6 @@ export class HudUI {
   // ───────────────────────────────────────────── template
 
   private template(): string {
-    const C = 2 * Math.PI * 26;
     return `
       <div class="fx fx--storm"></div>
       <div class="fx fx--lowhp"></div>
@@ -352,24 +341,17 @@ export class HudUI {
       <div class="hitmarker" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
       <div class="kill-confirm" role="status" aria-live="polite"></div>
 
-      <div class="compass" aria-hidden="true">
-        <div class="compass__tape">
-          <div class="compass__strip"></div>
-          <div class="compass__pins" style="position:absolute;inset:0;left:50%"></div>
-          <i class="compass__needle"></i>
+      <div class="hud__top">
+        <div class="match-pill">
+          <span class="match-pill__seg"><b data-alive>8</b><small>alive</small></span>
+          <span class="match-pill__seg" data-kills-seg hidden><b data-kills>0</b><small>kills</small></span>
+          <span class="match-pill__seg match-pill__storm"><b data-storm-v>0:00</b><small data-storm-k>storm</small></span>
+          <span class="match-pill__seg match-pill__heading" data-heading>N</span>
         </div>
-        <div class="compass__readout">
-          <span class="compass__bearing lr-num">000</span>
-        </div>
-        <div class="match-strip">
-          <div><span class="match-strip__k">Alive</span><span class="match-strip__v" data-alive>8</span></div>
-          <div class="match-strip__storm"><span class="match-strip__k" data-storm-k>Deploy window</span><span class="match-strip__v" data-storm-v>0:00</span></div>
-          <div><span class="match-strip__k">Elims</span><span class="match-strip__v" data-kills>0</span></div>
-        </div>
+        <div class="storm-warning" role="alert" hidden></div>
       </div>
-      <div class="storm-warning" hidden></div>
 
-      <div class="hud__corner hud__tl">
+      <div class="hud__tl">
         <div class="minimap">
           <canvas></canvas>
           <span class="minimap__north">N</span>
@@ -377,65 +359,48 @@ export class HudUI {
         </div>
       </div>
 
-      <div class="hud__corner hud__tr">
-        <div class="hud__meta">
-          <span class="room-badge" hidden></span>
-          <span class="fps"></span>
-          <span class="ping" hidden></span>
-        </div>
+      <div class="hud__tr">
+        <span class="room-badge" hidden></span>
         <ul class="killfeed" aria-label="Kill feed"></ul>
       </div>
 
-      <div class="hud__corner hud__bl">
+      <div class="hud__bl">
         <div class="vitals">
-          <div class="vitals__head">
-            <span class="vitals__hp"><span data-hp>100</span><small>HP</small></span>
-            <span class="vitals__shield-num" data-shield>0</span>
+          <div class="vitals__row vitals__row--shield">
+            <span class="vitals__k">Shield</span>
+            <div class="bar bar--shield"><i class="bar__fill"></i></div>
+            <span class="vitals__n" data-shield>0</span>
           </div>
-          <div class="shield-cells"></div>
-          <div class="bar bar--health"><i class="bar__ghost"></i><i class="bar__fill"></i></div>
+          <div class="vitals__row">
+            <span class="vitals__k">HP</span>
+            <div class="bar bar--health"><i class="bar__ghost"></i><i class="bar__fill"></i></div>
+            <span class="vitals__n vitals__n--hp" data-hp>100</span>
+          </div>
           <div class="stamina"><i></i></div>
-          <div class="vitals__tags">
-            <span class="cpu-badge" title="Live patch CPU load"><span>CPU</span><span class="cpu-badge__meter"><i></i></span><span data-cpu>0%</span></span>
-          </div>
         </div>
       </div>
 
-      <div class="hud__corner hud__br">
-        <div class="loadout">
-          <div class="ability-card">
-            <span class="ability-card__charges"></span>
-            <div class="ability-card__ring">
-              <svg viewBox="0 0 58 58" width="58" height="58" aria-hidden="true">
-                <circle class="track" cx="29" cy="29" r="26"/>
-                <circle class="prog" cx="29" cy="29" r="26" stroke-dasharray="${C.toFixed(2)}" stroke-dashoffset="0"/>
-              </svg>
-              <span class="ability-card__glyph"></span>
-              <span class="ability-card__cd"></span>
-            </div>
-            <span class="ability-card__name"><span class="lr-key">Q</span> <span data-ability-name></span></span>
-          </div>
-          <div class="weapon">
-            <span class="weapon__sil" style="width:120px;height:36px;color:var(--paper);opacity:.9"></span>
-            <div class="weapon__ammo"><span class="weapon__mag">0</span><span class="weapon__reserve">/ 0</span></div>
-            <div class="weapon__name"><span data-wname>Hotfix</span><span class="weapon__model"></span><span class="weapon__mode">semi</span></div>
-            <div class="weapon__reload"><i></i></div>
-            <div class="slots"></div>
-            <div class="hints">
-              <span><span class="lr-key">C</span>Patch deck</span>
-              <span><span class="lr-key">M</span>Map</span>
-              <span data-view-hint><span class="lr-key">V</span>3rd person</span>
-            </div>
-          </div>
+      <div class="hud__br">
+        <div class="weapon">
+          <div class="weapon__name"><span data-wname>Hotfix</span><span class="weapon__mode">semi</span></div>
+          <div class="weapon__ammo"><span class="weapon__mag">0</span><span class="weapon__reserve">/ 0</span></div>
+          <div class="weapon__reload"><i></i></div>
+          <div class="slots" aria-label="Weapon slots"></div>
+        </div>
+        <div class="hud__keys">
+          <span class="ability-pill"><i class="ability-pill__fill"></i><span class="lr-key">Q</span><span data-ability-name></span><span class="ability-pill__cd"></span></span>
+          <span class="key-pill" data-patch><span class="lr-key">C</span>Patch<span class="key-pill__v" data-patch-load></span></span>
+          <span class="key-pill" data-view-hint><span class="lr-key">V</span><span>Cam</span></span>
         </div>
       </div>
 
-      <div class="prompt" aria-live="polite">
-        <div class="prompt__row"><span class="lr-key">E</span><span class="prompt__verb"></span><span class="prompt__subject"></span></div>
-        <div class="prompt__progress" hidden><i></i></div>
+      <div class="hud__bottom">
+        <div class="subtitle" aria-live="polite"></div>
+        <div class="prompt" aria-live="polite">
+          <div class="prompt__row"><span class="lr-key">E</span><span class="prompt__verb"></span><span class="prompt__subject"></span></div>
+          <div class="prompt__progress" hidden><i></i></div>
+        </div>
       </div>
-
-      <div class="subtitle" aria-live="polite"></div>
     `;
   }
 
@@ -450,37 +415,32 @@ export class HudUI {
     this.fxStorm = q(r, '.fx--storm');
     this.fxHit = q(r, '.fx--hitflash');
     this.stormWarn = q(r, '.storm-warning');
-    this.compassStrip = q(r, '.compass__strip');
-    this.compassPins = q(r, '.compass__pins');
-    this.bearingEl = q(r, '.compass__bearing');
     this.aliveEl = q(r, '[data-alive]');
+    this.killsSeg = q(r, '[data-kills-seg]');
     this.killsEl = q(r, '[data-kills]');
-    this.stormBox = q(r, '.match-strip__storm');
+    this.stormSeg = q(r, '.match-pill__storm');
     this.stormK = q(r, '[data-storm-k]');
     this.stormV = q(r, '[data-storm-v]');
+    this.headingEl = q(r, '[data-heading]');
     this.minimap = q<HTMLCanvasElement>(r, '.minimap canvas');
     this.minimapMeta = q(r, '.minimap__meta');
     this.roomBadge = q(r, '.room-badge');
-    this.fpsEl = q(r, '.fps');
-    this.pingEl = q(r, '.ping');
     this.feedEl = q(r, '.killfeed');
     this.hpNum = q(r, '[data-hp]');
     this.shieldNum = q(r, '[data-shield]');
     this.hpBar = q(r, '.bar--health');
     this.hpFill = q(r, '.bar--health .bar__fill');
     this.hpGhost = q(r, '.bar--health .bar__ghost');
-    this.shieldCells = q(r, '.shield-cells');
+    this.shieldRow = q(r, '.vitals__row--shield');
+    this.shieldFill = q(r, '.bar--shield .bar__fill');
     this.stamina = q(r, '.stamina');
-    this.cpuBadge = q(r, '.cpu-badge');
-    this.abilityCard = q(r, '.ability-card');
-    this.abilityProg = q<SVGCircleElement>(r, '.ability-card .prog');
-    this.abilityCd = q(r, '.ability-card__cd');
-    this.abilityGlyph = q(r, '.ability-card__glyph');
+    this.abilityPill = q(r, '.ability-pill');
+    this.abilityFill = q(r, '.ability-pill__fill');
     this.abilityName = q(r, '[data-ability-name]');
-    this.abilityCharges = q(r, '.ability-card__charges');
-    this.weaponSil = q(r, '.weapon__sil');
+    this.abilityCd = q(r, '.ability-pill__cd');
+    this.patchPill = q(r, '[data-patch]');
+    this.patchLoad = q(r, '[data-patch-load]');
     this.weaponName = q(r, '[data-wname]');
-    this.weaponModel = q(r, '.weapon__model');
     this.weaponMode = q(r, '.weapon__mode');
     this.magEl = q(r, '.weapon__mag');
     this.reserveEl = q(r, '.weapon__reserve');
@@ -493,9 +453,7 @@ export class HudUI {
     this.promptKey = q(r, '.prompt .lr-key');
     this.promptProg = q(r, '.prompt__progress');
     this.subtitle = q(r, '.subtitle');
-    this.slotsEl.innerHTML = [0, 1, 2]
-      .map((i) => `<span class="slots__slot" data-slot="${i}"><b>${i + 1}</b><span>—</span></span>`)
-      .join('');
+    this.slotsEl.innerHTML = [0, 1, 2].map((i) => `<span class="slots__slot" data-slot="${i}">${i + 1}</span>`).join('');
   }
 
   // ───────────────────────────────────────────── crosshair
@@ -524,55 +482,46 @@ export class HudUI {
     else if (now > this.ghostHoldUntil) this.ghostK = Math.max(hpK, this.ghostK - dt * 0.9);
     setStyle(this.hpGhost, 'transform', `scaleX(${this.ghostK.toFixed(3)})`);
     toggle(this.hpBar, 'is-low', hpK < 0.35);
+    toggle(this.hpNum, 'is-low', hpK < 0.35);
 
-    setText(this.shieldNum, f.shieldMax > 0 ? Math.ceil(f.shield) : '');
-    const cells = Math.max(0, Math.round(f.shieldMax / 25));
-    if (this.shieldCells.childElementCount !== cells) {
-      this.shieldCells.innerHTML = '<i></i>'.repeat(cells);
-    }
-    const kids = this.shieldCells.children;
-    for (let i = 0; i < kids.length; i++) {
-      const fill = Math.max(0, Math.min(1, (f.shield - i * 25) / 25));
-      setStyle(kids[i] as HTMLElement, '--f', fill.toFixed(3));
-    }
-    if (prev && this.lastShield > 0 && f.shield <= 0 && f.shieldMax > 0) replay(this.shieldCells, 'is-broken');
+    const hasShield = f.shieldMax > 0;
+    toggle(this.shieldRow, 'is-empty', !hasShield || f.shield <= 0);
+    setText(this.shieldNum, hasShield ? Math.ceil(f.shield) : 0);
+    const sK = hasShield ? Math.max(0, Math.min(1, f.shield / f.shieldMax)) : 0;
+    setStyle(this.shieldFill, 'transform', `scaleX(${sK.toFixed(3)})`);
+    if (prev && this.lastShield > 0 && f.shield <= 0 && hasShield) replay(this.shieldRow, 'is-broken');
     this.lastShield = f.shield;
 
-    setStyle(this.stamina.firstElementChild as HTMLElement, 'transform', `scaleX(${Math.max(0, Math.min(1, f.stamina)).toFixed(3)})`);
+    const st = Math.max(0, Math.min(1, f.stamina));
+    setStyle(this.stamina.firstElementChild as HTMLElement, 'transform', `scaleX(${st.toFixed(3)})`);
+    toggle(this.stamina, 'is-full', st > 0.99 && !f.sliding);
     toggle(this.stamina, 'is-slide', f.sliding);
 
     const cpu = Math.round(f.cpuLoad);
-    setText(q(this.cpuBadge, '[data-cpu]'), `${cpu}%${f.activePatchCount ? ` · ${f.activePatchCount} patch${f.activePatchCount > 1 ? 'es' : ''}` : ''}`);
-    setStyle(q(this.cpuBadge, '.cpu-badge__meter i'), 'transform', `scaleX(${Math.min(1, cpu / 100).toFixed(3)})`);
-    toggle(this.cpuBadge, 'is-hot', cpu >= 85);
+    setText(this.patchLoad, f.activePatchCount ? `${cpu}%` : '');
+    toggle(this.patchPill, 'is-hot', cpu >= 85);
+    toggle(this.patchPill, 'is-live', f.activePatchCount > 0);
   }
 
   // ───────────────────────────────────────────── weapon + ability
 
   private updateLoadout(f: HudFrame): void {
     const a = ABILITIES[f.ability];
-    setStyle(this.abilityCard, '--accent', PALETTE[a.accent]);
-    setText(this.abilityGlyph, a.glyph);
-    setText(this.abilityName, a.name);
-    const C = 2 * Math.PI * 26;
+    setStyle(this.abilityPill, '--accent', PALETTE[a.accent]);
+    const cooling = f.abilityCooldownLeft > 0 && f.abilityCharges === 0;
+    setText(this.abilityName, a.charges > 1 ? `${a.name} ×${f.abilityCharges}` : a.name);
     const k = f.abilityCooldownLeft > 0 ? Math.min(1, f.abilityCooldownLeft / a.cooldown) : 0;
-    setStyle(this.abilityProg as unknown as HTMLElement, 'stroke-dashoffset', (C * k).toFixed(2));
-    setText(this.abilityCd, f.abilityCooldownLeft > 0 && f.abilityCharges === 0 ? Math.ceil(f.abilityCooldownLeft) : '');
-    toggle(this.abilityCard, 'is-cooling', f.abilityCooldownLeft > 0 && f.abilityCharges === 0);
-    toggle(this.abilityCard, 'is-active', f.abilityActive);
-    setText(this.abilityCharges, a.charges > 1 ? `×${f.abilityCharges}` : '');
-    if (this.lastAbilityCd > 0 && f.abilityCooldownLeft <= 0) replay(this.abilityCard, 'is-ready');
+    setStyle(this.abilityFill, 'transform', `scaleX(${(1 - k).toFixed(3)})`);
+    setText(this.abilityCd, cooling ? `${Math.ceil(f.abilityCooldownLeft)}s` : '');
+    toggle(this.abilityPill, 'is-cooling', cooling);
+    toggle(this.abilityPill, 'is-active', f.abilityActive);
+    if (this.lastAbilityCd > 0 && f.abilityCooldownLeft <= 0) replay(this.abilityPill, 'is-ready');
     this.lastAbilityCd = f.abilityCooldownLeft;
 
     const w = f.weapon;
     if (w) {
       const spec = WEAPONS[w.id];
-      if (this.weaponSil.dataset.cls !== spec.class) {
-        this.weaponSil.dataset.cls = spec.class;
-        this.weaponSil.innerHTML = `<svg viewBox="0 0 120 36" width="120" height="36" aria-hidden="true"><path fill="currentColor" d="${SILHOUETTE[spec.class]}"/></svg>`;
-      }
       setText(this.weaponName, spec.codename);
-      setText(this.weaponModel, spec.model);
       setText(this.weaponMode, w.fireMode);
       setText(this.magEl, w.ammoInMag);
       setText(this.reserveEl, `/ ${w.ammoReserve}`);
@@ -582,101 +531,58 @@ export class HudUI {
       if (w.reloading) setStyle(this.reloadBar.firstElementChild as HTMLElement, 'transform', `scaleX(${(w.reloadProgress ?? 0).toFixed(3)})`);
     } else {
       setText(this.weaponName, 'Unarmed');
-      setText(this.weaponModel, '');
+      setText(this.weaponMode, '');
       setText(this.magEl, '–');
       setText(this.reserveEl, '');
-      this.weaponSil.innerHTML = '';
-      this.weaponSil.dataset.cls = '';
+      toggle(this.reloadBar, 'is-on', false);
     }
 
     const slots = this.slotsEl.children;
     for (let i = 0; i < 3; i++) {
       const s = slots[i] as HTMLElement;
       const id = f.slots[i];
-      setText(s.lastElementChild as HTMLElement, id ? WEAPONS[id].codename : '—');
+      s.title = id ? WEAPONS[id].codename : 'Empty';
       toggle(s, 'is-filled', !!id);
       toggle(s, 'is-active', f.activeSlot === i);
     }
-    this.viewHint.lastChild!.textContent = f.cameraMode === 'first' ? '3rd person' : '1st person';
+    setText(this.viewHint.lastElementChild as HTMLElement, f.cameraMode === 'first' ? '3rd person' : '1st person');
   }
 
-  // ───────────────────────────────────────────── compass
+  // ───────────────────────────────────────────── match pill (alive · storm · heading)
 
-  private static readonly PPD = 3; // pixels per degree
-
-  private buildCompass(): void {
-    const PPD = HudUI.PPD;
-    const parts: string[] = [];
-    const cards: Record<number, string> = { 0: 'N', 45: 'NE', 90: 'E', 135: 'SE', 180: 'S', 225: 'SW', 270: 'W', 315: 'NW' };
-    for (let d = -180; d <= 540; d += 5) {
-      const b = ((d % 360) + 360) % 360;
-      const x = d * PPD;
-      if (cards[b] !== undefined) {
-        const minor = b % 90 !== 0;
-        parts.push(`<span class="compass__card${minor ? ' is-minor' : ''}${b === 0 ? ' is-north' : ''}" style="left:${x}px">${cards[b]}</span>`);
-      } else {
-        parts.push(`<i class="compass__tick${b % 15 === 0 ? ' is-major' : ''}" style="left:${x}px"></i>`);
-      }
-    }
-    this.compassStrip.innerHTML = parts.join('');
-  }
-
-  private buildLandmarkPins(): void {
-    this.compassPins.innerHTML = '';
-    this.landmarkPins = [];
-    if (!this.nav) return;
-    for (const c of COMPASS_LANDMARKS) {
-      const lm = landmarkById(this.nav, c.id);
-      if (!lm) continue;
-      const node = el('span', 'compass__pin', `${c.short}<small></small>`);
-      this.compassPins.appendChild(node);
-      this.landmarkPins.push({ id: c.id, short: c.short, x: lm.x, z: lm.z, node, dist: node.querySelector('small')! });
-    }
-  }
-
-  private updateCompass(f: HudFrame): void {
-    const bearing = yawToBearing(f.yaw);
-    setStyle(this.compassStrip, 'transform', `translateX(${(-bearing * HudUI.PPD).toFixed(1)}px)`);
-    setText(this.bearingEl, String(Math.round(bearing) % 360).padStart(3, '0'));
-    const halfSpan = (this.compassStrip.parentElement!.clientWidth / 2 / HudUI.PPD) * 0.86;
-    for (const p of this.landmarkPins) {
-      const b = bearingTo(f.position[0], f.position[1], p.x, p.z);
-      const rel = ((b - bearing + 540) % 360) - 180;
-      const d = Math.hypot(p.x - f.position[0], p.z - f.position[1]);
-      const visible = Math.abs(rel) < halfSpan && d > 25;
-      setStyle(p.node, 'opacity', visible ? '1' : '0');
-      if (visible) {
-        setStyle(p.node, 'transform', `translateX(calc(-50% + ${(rel * HudUI.PPD).toFixed(1)}px))`);
-        setText(p.dist, `${Math.round(d)}m`);
-      }
-    }
-  }
-
-  // ───────────────────────────────────────────── match strip
-
-  private updateMatchStrip(f: HudFrame): void {
+  private updateMatchPill(f: HudFrame): void {
     setText(this.aliveEl, f.aliveCount);
     setText(this.killsEl, f.kills);
+    this.killsSeg.hidden = f.kills <= 0;
+
+    const bearing = yawToBearing(f.yaw);
+    const card = CARDINALS[Math.round((((bearing % 360) + 360) % 360) / 45) % 8];
+    let best: { short: string; rel: number } | null = null;
+    for (const lm of this.landmarks) {
+      const d = Math.hypot(lm.x - f.position[0], lm.z - f.position[1]);
+      if (d < 25) continue;
+      const rel = Math.abs(((bearingTo(f.position[0], f.position[1], lm.x, lm.z) - bearing + 540) % 360) - 180);
+      if (rel < HEADING_CONE && (!best || rel < best.rel)) best = { short: lm.short, rel };
+    }
+    setText(this.headingEl, best ? `${card} · ${best.short}` : `${card} ${String(Math.round(bearing) % 360).padStart(3, '0')}°`);
+
     const s = f.storm;
+    toggle(this.stormSeg, 'is-shrinking', !!s && s.stage === 'shrink');
+    toggle(this.stormSeg, 'is-final', !!s && s.stage === 'final');
     if (!s) {
-      setText(this.stormK, 'Match');
+      setText(this.stormK, 'match');
       setText(this.stormV, '—');
       return;
     }
-    const left = (s.stageEndsAt - f.t) / 1000;
-    const label = STORM_STANDARD[s.phaseIndex]?.label.split('·')[0]?.trim() ?? 'Build';
-    toggle(this.stormBox, 'is-shrinking', s.stage === 'shrink');
-    toggle(this.stormBox, 'is-final', s.stage === 'final');
     if (s.stage === 'final') {
-      setText(this.stormK, 'Final collapse');
+      setText(this.stormK, 'final');
       setText(this.stormV, formatClock((s.matchEndsAt - f.t) / 1000));
-    } else if (s.stage === 'shrink') {
-      setText(this.stormK, `${label} · closing`);
-      setText(this.stormV, formatClock(left));
     } else {
-      setText(this.stormK, s.phaseIndex <= 0 ? 'Deploy window' : `${label} · holds`);
-      setText(this.stormV, formatClock(left));
+      setText(this.stormK, s.stage === 'shrink' ? 'closing' : s.phaseIndex <= 0 ? 'drop' : 'storm');
+      setText(this.stormV, formatClock((s.stageEndsAt - f.t) / 1000));
     }
+    // keep STORM_STANDARD referenced for phase-aware tooltips
+    this.stormSeg.title = STORM_STANDARD[s.phaseIndex]?.label ?? '';
   }
 
   // ───────────────────────────────────────────── prompt & effects
@@ -688,7 +594,7 @@ export class HudUI {
     setText(this.promptKey, p.key);
     setText(this.promptVerb, p.verb);
     setText(this.promptSubject, p.subject);
-    const color = p.rarity ? RARITY_COLOR[p.rarity] : p.kind === 'hack' ? PALETTE.intel : p.kind === 'talk' ? PALETTE.signal : PALETTE.paper;
+    const color = p.rarity ? RARITY_COLOR[p.rarity] : p.kind === 'hack' ? 'var(--intel)' : p.kind === 'talk' ? PALETTE.signal : PALETTE.paper;
     setStyle(this.prompt, '--pc', color);
     this.promptProg.hidden = p.progress == null;
     if (p.progress != null) setStyle(this.promptProg.firstElementChild as HTMLElement, 'transform', `scaleX(${p.progress.toFixed(3)})`);
@@ -701,7 +607,7 @@ export class HudUI {
     setStyle(this.fxStorm, 'opacity', outside ? '1' : '0');
     this.stormWarn.hidden = !outside;
     if (outside) {
-      setText(this.stormWarn, `Outside the network · −${f.storm?.dps ?? 0} HP/s · ${Math.ceil(f.stormEdgeDistance)} m to signal`);
+      setText(this.stormWarn, `In the storm · −${f.storm?.dps ?? 0} HP/s · safe zone ${Math.ceil(f.stormEdgeDistance)} m`);
     }
   }
 
@@ -809,7 +715,7 @@ export class HudUI {
     const g = canvas.getContext('2d');
     if (!g) return;
     g.setTransform(1, 0, 0, 1, 0, 0);
-    g.fillStyle = '#1b1d1a';
+    g.fillStyle = '#16191d';
     g.fillRect(0, 0, W, W);
 
     const nav = this.nav;
@@ -948,7 +854,7 @@ export class HudUI {
     g.stroke();
     g.restore();
 
-    setText(this.minimapMeta, this.mapOpen ? 'JKU CAMPUS · M to close' : `${Math.round(f.position[0])}, ${Math.round(f.position[1])}`);
+    setText(this.minimapMeta, this.mapOpen ? 'JKU campus · press N to close' : '');
   }
 
   /** Set the local player id so owned hack nodes draw teal (yours) vs red (theirs). */

@@ -15,20 +15,20 @@ export interface UICallbacks extends LobbyCallbacks, EndScreenCallbacks {
 type Screen = 'lobby' | 'match' | 'end' | 'none';
 
 const CONTROLS: Array<[string[], string]> = [
-  [['W', 'A', 'S', 'D'], 'Move'],
+  [['WASD'], 'Move'],
   [['Shift'], 'Sprint'],
-  [['Ctrl'], 'Slide / crouch'],
+  [['Ctrl'], 'Slide'],
   [['Space'], 'Jump'],
   [['LMB'], 'Fire'],
-  [['RMB'], 'Aim down sights'],
+  [['RMB'], 'Aim'],
   [['R'], 'Reload'],
-  [['1', '2', '3'], 'Weapon slots'],
+  [['1–3'], 'Weapons'],
   [['Q'], 'Ability'],
-  [['C'], 'Patch deck'],
-  [['E'], 'Loot · hack · talk'],
-  [['V'], '1st / 3rd person'],
-  [['M'], 'Map'],
-  [['T'], 'Push to talk (NPCs)'],
+  [['E'], 'Use'],
+  [['C'], 'Patch'],
+  [['V'], 'Camera'],
+  [['N'], 'Map'],
+  [['M'], 'Mute'],
 ];
 
 /**
@@ -75,14 +75,15 @@ export class UIManager {
     this.pauseEl.hidden = true;
     this.pauseEl.innerHTML = `
       <div class="pause__box" role="dialog" aria-modal="true" aria-labelledby="lr-pause-title">
-        <h2 class="pause__title" id="lr-pause-title">Paused</h2>
-        <p class="pause__note">The match keeps running — you are still on campus.</p>
+        <button class="pause__resume" data-resume>
+          <span class="pause__title" id="lr-pause-title">Click to resume</span>
+          <span class="pause__note">The match keeps running while you're away.</span>
+        </button>
         <dl class="keys">
-          ${CONTROLS.map(([keys, what]) => `<dt>${keys.map((k) => `<span class="lr-key">${escapeHtml(k)}</span>`).join('')}</dt><dd>${escapeHtml(what)}</dd>`).join('')}
+          ${CONTROLS.map(([keys, what]) => `<div><dt>${keys.map((k) => `<span class="lr-key">${escapeHtml(k)}</span>`).join('')}</dt><dd>${escapeHtml(what)}</dd></div>`).join('')}
         </dl>
         <div class="pause__actions">
-          <button class="lr-btn lr-btn--primary" data-resume>Resume <span class="lr-btn__sub">click or Enter</span></button>
-          <button class="lr-btn lr-btn--ghost" data-quit>Leave match</button>
+          <button class="lr-btn lr-btn--ghost lr-btn--sm" data-quit>Leave match</button>
         </div>
       </div>`;
     root.appendChild(this.pauseEl);
@@ -159,7 +160,10 @@ export class UIManager {
   /** Big pre-match countdown. Call each second (5,4,3…), then setPhase('playing'). */
   showCountdown(seconds: number, label = 'Dropping into JKU campus'): void {
     this.countdownEl.hidden = false;
-    this.countdownEl.innerHTML = `<div class="countdown__n">${Math.max(0, Math.ceil(seconds))}</div><div class="countdown__label">${escapeHtml(label)}</div>`;
+    const n = String(Math.max(0, Math.ceil(seconds)));
+    const numEl = this.countdownEl.firstElementChild as HTMLElement | null;
+    if (numEl?.textContent === n) return;
+    this.countdownEl.innerHTML = `<div class="countdown__n">${n}</div><div class="countdown__label">${escapeHtml(label)}</div>`;
   }
 
   hideCountdown(): void {

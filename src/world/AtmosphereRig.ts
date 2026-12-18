@@ -235,38 +235,48 @@ vec2 waveGrad(vec2 p, vec2 dir, float freq, float speed, float amp) {
 void main() {
   vec2 p = vWorld.xz;
   float w = 0.55 + 0.45 * uWind;
+  float viewDist = length(cameraPosition - vWorld);
+  // Fade fine ripples with distance so they never alias into sparkle noise.
+  float detail = 1.0 - smoothstep(12.0, 70.0, viewDist);
 
   // Multi-directional wind ripples (analytic sine gradients) + fine noise chop.
   vec2 grad = vec2(0.0);
   grad += waveGrad(p, normalize(vec2(0.82, 0.57)), 0.62, 1.35, 0.020 * w);
   grad += waveGrad(p, normalize(vec2(-0.34, 0.94)), 0.95, 1.9, 0.014 * w);
-  grad += waveGrad(p, normalize(vec2(0.97, -0.24)), 1.7, 2.6, 0.007 * w);
-  grad += waveGrad(p, normalize(vec2(-0.71, -0.70)), 2.9, 3.4, 0.004 * w);
+  grad += waveGrad(p, normalize(vec2(0.97, -0.24)), 1.7, 2.6, 0.007 * w * (0.4 + 0.6 * detail));
+  grad += waveGrad(p, normalize(vec2(-0.71, -0.70)), 2.9, 3.4, 0.004 * w * detail);
   vec2 q = p * 1.6 + vec2(uTime * 0.35, uTime * 0.22) * w;
   float e = 0.08;
   float n0 = fbm(q);
-  grad += vec2(fbm(q + vec2(e, 0.0)) - n0, fbm(q + vec2(0.0, e)) - n0) / e * 0.022 * w;
+  grad += vec2(fbm(q + vec2(e, 0.0)) - n0, fbm(q + vec2(0.0, e)) - n0) / e * 0.022 * w * detail;
+  vec3 V = normalize(cameraPosition - vWorld);
+  // Grazing views see a calmer, mirror-like surface.
+  grad *= mix(0.35, 1.0, smoothstep(0.02, 0.25, V.y));
   vec3 N = normalize(vec3(-grad.x, 1.0, -grad.y));
 
-  vec3 V = normalize(cameraPosition - vWorld);
   float NdV = max(dot(N, V), 0.0);
   float fresnel = 0.02 + 0.98 * pow(1.0 - NdV, 5.0);
 
   vec3 R = reflect(-V, N);
   R.y = abs(R.y);
-  vec3 reflection = skyGradient(normalize(R));
+  R = normalize(R);
+  vec3 reflection = skyGradient(R);
+  // No screen-space reflections: the low band of the reflection would be banks, trees and
+  // buildings, not bright open sky. Darken it toward a shaded shoreline tone.
+  vec3 surround = mix(uBank * 1.6, uFogTint * 0.45, 0.35);
+  reflection = mix(surround, reflection, smoothstep(0.03, 0.22, R.y));
 
   // Body colour: emerald-slate depths, lighter toward the banks.
   float depth = smoothstep(0.0, 6.0, vShore);
   vec3 body = mix(uShallow, uDeep, depth);
   body *= 0.55 + 0.45 * max(dot(vec3(0.0, 1.0, 0.0), uSunDir), 0.0) + 0.25;
 
-  vec3 col = mix(body, reflection, clamp(fresnel, 0.0, 1.0));
+  vec3 col = mix(body, reflection, clamp(fresnel, 0.0, 0.82));
 
   // Shimmering sun glints.
   vec3 H = normalize(uSunDir + V);
   float spec = pow(max(dot(N, H), 0.0), 900.0) * 9.0 + pow(max(dot(R, uSunDir), 0.0), 120.0) * 0.6;
-  float sparkle = smoothstep(0.62, 0.9, vnoise(p * 7.0 + uTime * 1.7));
+  float sparkle = smoothstep(0.62, 0.9, vnoise(p * 7.0 + uTime * 1.7)) * detail;
   col += uSunColor * uSunIntensity * 0.35 * spec * (0.6 + 0.8 * sparkle);
 
   // Shoreline: wet darkening band, then a thin broken foam line at the edge.
@@ -277,7 +287,7 @@ void main() {
   col = mix(col, vec3(0.86, 0.88, 0.84), foam * 0.35);
 
   float alpha = mix(0.62, 0.95, smoothstep(0.0, 1.8, vShore));
-  alpha = max(alpha, fresnel);
+  alpha = max(alpha, min(fresnel, 0.95));
   gl_FragColor = vec4(col, alpha);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
@@ -427,8 +437,8 @@ function buildHorizonSkirt(b: Bounds): { mesh: THREE.Mesh; forest: THREE.Instanc
       // Near campus: continue the lawn so the edge of the playable ground is invisible.
       tmp.lerp(meadow, 1 - smoothstep(rIn + 20, rIn + 160, r));
       const autumn = smoothstep(0.55, 0.75, fbm2(x * 0.01, z * 0.01, 3, 29));
-      const forestCol = woods.clone().lerp(woodsAutumn, autumn * 0.55);
-      tmp.lerp(forestCol, h.forest);
+      const forestCol = woods.clone().lerp(woodsAutumn, autumn * 0.3);
+      tmp.lerp(forestCol, h.forest * 0.92);
       if (h.urban > 0) tmp.lerp(hash2(Math.floor(x / 26), Math.floor(z / 26), 9) > 0.55 ? urbanRoof : urban, h.urban * 0.9);
       tmp.lerp(riverCol, h.river);
       // Valley AO: lower ground is slightly darker, crests catch light.
@@ -466,26 +476,29 @@ function buildHorizonSkirt(b: Bounds): { mesh: THREE.Mesh; forest: THREE.Instanc
   // Canopy clumps on the wooded hills: silhouettes break up the skyline.
   const rng = mulberry32(0x4a4b55);
   const canopyGeo = new THREE.IcosahedronGeometry(1, 1);
-  const canopyMat = new THREE.MeshStandardMaterial({ roughness: 1, metalness: 0, envMapIntensity: 0.25, flatShading: true });
-  const forestMax = 2600;
+  const canopyMat = new THREE.MeshStandardMaterial({ roughness: 1, metalness: 0, envMapIntensity: 0.2 });
+  const forestMax = 7000;
   const forest = new THREE.InstancedMesh(canopyGeo, canopyMat, forestMax);
   forest.name = 'atmosphere-horizon-forest';
   const m = new THREE.Matrix4(); const q = new THREE.Quaternion(); const pos = new THREE.Vector3(); const scl = new THREE.Vector3();
-  const green = [new THREE.Color('#2F4E2B'), new THREE.Color('#3A5A30'), new THREE.Color('#284425'), new THREE.Color('#6F5A2C'), new THREE.Color('#7E4E26')];
+  // Mostly deep mixed-woodland greens, a sprinkle of muted late-season olive and rust.
+  const green = ['#253F22', '#2C4A28', '#33522D', '#203820', '#3B5831', '#2A4426', '#4E5A2C', '#5E4A2A'].map((c) => new THREE.Color(c));
   let placed = 0;
   for (let attempt = 0; attempt < forestMax * 8 && placed < forestMax; attempt++) {
     const theta = rng() * Math.PI * 2;
     const rIn = rectRadius(b, theta);
-    const r = rIn + 70 + (SKIRT_OUTER - 40 - rIn - 70) * Math.pow(rng(), 0.8);
+    const r = rIn + 120 + (SKIRT_OUTER - 40 - rIn - 120) * Math.pow(rng(), 0.8);
     const x = b.cx + Math.cos(theta) * r; const z = b.cz + Math.sin(theta) * r;
     const h = sampleHorizon(b, x, z);
     if (rng() > h.forest * 0.95) continue;
-    const size = 5 + rng() * 6 + r * 0.006;
-    pos.set(x, h.height + size * 0.35, z);
+    const size = 3.2 + rng() * 2.8 + r * 0.0028;
+    const tall = 1.05 + rng() * 0.5;
+    pos.set(x, h.height + size * tall * 0.55, z);
     q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), rng() * Math.PI);
-    scl.set(size * (1 + rng() * 0.6), size * (0.75 + rng() * 0.45), size * (1 + rng() * 0.6));
+    scl.set(size * (0.85 + rng() * 0.3), size * tall, size * (0.85 + rng() * 0.3));
     forest.setMatrixAt(placed, m.compose(pos, q, scl));
-    forest.setColorAt(placed, green[Math.floor(rng() * green.length)]);
+    const pick = rng() < 0.84 ? Math.floor(rng() * 6) : 6 + Math.floor(rng() * 2);
+    forest.setColorAt(placed, green[pick]);
     placed++;
   }
   forest.count = placed;
@@ -496,11 +509,11 @@ function buildHorizonSkirt(b: Bounds): { mesh: THREE.Mesh; forest: THREE.Instanc
   // Distant Linz rooftops: low blocks with a few taller slabs.
   const boxGeo = new THREE.BoxGeometry(1, 1, 1);
   boxGeo.translate(0, 0.5, 0);
-  const cityMat = new THREE.MeshStandardMaterial({ roughness: 0.85, metalness: 0.05, envMapIntensity: 0.5 });
+  const cityMat = new THREE.MeshStandardMaterial({ roughness: 0.9, metalness: 0.02, envMapIntensity: 0.35 });
   const cityMax = 520;
   const city = new THREE.InstancedMesh(boxGeo, cityMat, cityMax);
   city.name = 'atmosphere-horizon-city';
-  const walls = [new THREE.Color('#C9C0B2'), new THREE.Color('#B4AA9C'), new THREE.Color('#D6CDBE'), new THREE.Color('#9C6150'), new THREE.Color('#A8A39B')];
+  const walls = ['#A39B90', '#948C82', '#ADA497', '#7C4E40', '#8B8782', '#6F6C68'].map((c) => new THREE.Color(c));
   let built = 0;
   for (let attempt = 0; attempt < cityMax * 10 && built < cityMax; attempt++) {
     const theta = rng() * Math.PI * 2;
@@ -511,7 +524,7 @@ function buildHorizonSkirt(b: Bounds): { mesh: THREE.Mesh; forest: THREE.Instanc
     if (h.urban < 0.35 || rng() > h.urban) continue;
     const tall = rng() < 0.08;
     const w = 14 + rng() * 22; const d = 12 + rng() * 18;
-    const ht = tall ? 30 + rng() * 34 : 9 + rng() * 14;
+    const ht = tall ? 26 + rng() * 26 : 8 + rng() * 11;
     pos.set(x, h.height - 0.5, z);
     q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.round(rng() * 3) * 0.5 + (rng() - 0.5) * 0.2);
     scl.set(w, ht, d);
@@ -540,7 +553,8 @@ function mulberry32(seed: number): () => number {
 
 /** Triangulates a water polygon and subdivides it so the shoreline distance can be interpolated per vertex. */
 function buildWaterGeometry(zone: NavWaterZone): THREE.BufferGeometry | null {
-  const poly = cleanPolygon(zone.polygon);
+  // Chaikin-rounded so OSM/nav corners read as natural banks; cuts stay inside the nav polygon.
+  const poly = chaikin(cleanPolygon(zone.polygon), 2);
   if (poly.length < 3) return null;
   const contour = poly.map(([x, z]) => new THREE.Vector2(x, z));
   if (THREE.ShapeUtils.isClockWise(contour)) contour.reverse();
@@ -585,6 +599,22 @@ function buildWaterGeometry(zone: NavWaterZone): THREE.BufferGeometry | null {
   geometry.setAttribute('aShore', new THREE.BufferAttribute(shore, 1));
   geometry.computeBoundingSphere();
   return geometry;
+}
+
+function chaikin(poly: Vec2[], iterations: number): Vec2[] {
+  let pts = poly;
+  for (let it = 0; it < iterations && pts.length >= 3; it++) {
+    const next: Vec2[] = [];
+    for (let i = 0; i < pts.length; i++) {
+      const [ax, az] = pts[i]; const [bx, bz] = pts[(i + 1) % pts.length];
+      const len = Math.hypot(bx - ax, bz - az);
+      // Cut at most ~6 m into each corner so long straight banks stay straight.
+      const t = len > 0 ? Math.min(0.25, 6 / len) : 0.25;
+      next.push([ax + (bx - ax) * t, az + (bz - az) * t], [ax + (bx - ax) * (1 - t), az + (bz - az) * (1 - t)]);
+    }
+    pts = next;
+  }
+  return pts;
 }
 
 function cleanPolygon(polygon: Vec2[]): Vec2[] {

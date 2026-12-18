@@ -39,6 +39,11 @@ export class PeerTransport {
   private broadcastChannel: BroadcastChannel | null = null;
   private peer: Peer | null = null;
   private peerConnections = new Map<PlayerId, DataConnection>();
+  /** Messages sent while PeerJS has opened the broker connection but the
+   * peer-to-peer data channel is still negotiating. PeerJS drops those sends
+   * when `DataConnection.open` is false, which used to lose the client's
+   * initial lobby hello in production. */
+  private pendingPeerMessages = new Map<PlayerId, NetworkMessage[]>();
   private rtcConnections = new Map<PlayerId, RtcPeer>();
   private connectedPeers = new Set<PlayerId>();
   private hostId: PlayerId | null = null;
@@ -119,7 +124,11 @@ export class PeerTransport {
       await this.startPeerJs(role, this.roomCode);
     } catch (error) {
       this.status('reconnecting', `PeerJS unavailable: ${asError(error)}`);
-      if (!this.options.allowFallback || typeof window === 'undefined') { this.status('error', asError(error)); throw error; }
+      // BroadcastChannel is scoped to one origin and cannot connect two
+      // devices. Never report it as a production fallback on Vercel. The
+      // in-process SSE broker remains useful only for local Vite playtests.
+      const localOrigin = typeof window !== 'undefined' && /^(localhost|127\.0\.0\.1|::1)$/i.test(window.location.hostname);
+      if (!this.options.allowFallback || typeof window === 'undefined' || !localOrigin) { this.status('error', asError(error)); throw error; }
       try {
         await this.startLocalSse(role, this.roomCode);
       } catch {
@@ -129,7 +138,11 @@ export class PeerTransport {
   }
 
   sendTo(peerId: PlayerId, message: NetworkMessage): void {
-    if (this.mode === 'peerjs') this.peerConnections.get(peerId)?.send(message);
+    if (this.mode === 'peerjs') {
+      const connection = this.peerConnections.get(peerId);
+      if (connection?.open) connection.send(message);
+      else this.queuePeerMessage(peerId, message);
+    }
     else if (this.mode === 'local-sse') {
       const channel = this.rtcConnections.get(peerId)?.channel;
       if (channel?.readyState === 'open') channel.send(JSON.stringify(message));
@@ -140,7 +153,11 @@ export class PeerTransport {
   broadcast(message: NetworkMessage, excludePeerId?: PlayerId): void {
     const mode = this.mode;
     if (mode === 'peerjs') {
-      for (const [peerId, conn] of this.peerConnections) if (peerId !== excludePeerId && conn.open) conn.send(message);
+      for (const [peerId, conn] of this.peerConnections) {
+        if (peerId === excludePeerId) continue;
+        if (conn.open) conn.send(message);
+        else this.queuePeerMessage(peerId, message);
+      }
     } else if (mode === 'local-sse') {
       let deliveredOverRtc = false;
       for (const [peerId, state] of this.rtcConnections) {
@@ -156,6 +173,7 @@ export class PeerTransport {
     if (this.mode === 'peerjs') {
       const host = [...this.peerConnections.values()][0];
       if (host?.open) host.send(message);
+      else if (host) this.queuePeerMessage(host.peer, message);
     } else if (this.mode === 'local-sse') {
       const host = this.hostId ? this.rtcConnections.get(this.hostId)?.channel : undefined;
       if (host?.readyState === 'open') host.send(JSON.stringify(message));
@@ -169,17 +187,36 @@ export class PeerTransport {
   private async startPeerJs(role: 'host' | 'client', roomCode: RoomCode): Promise<void> {
     if (typeof Peer === 'undefined') throw new Error('PeerJS is unavailable in this browser');
     this.mode = 'peerjs';
-    const config = { config: { iceServers: ICE_SERVERS } };
+    // Keep the broker explicit. PeerJS otherwise derives this from the
+    // package defaults, which has changed across releases and can leave an
+    // HTTPS deployment attempting an insecure websocket or the wrong path.
+    const config = {
+      host: '0.peerjs.com',
+      port: 443,
+      path: '/',
+      secure: true,
+      config: { iceServers: ICE_SERVERS },
+    };
     await new Promise<void>((resolve, reject) => {
       let settled = false;
+      let timeout: ReturnType<typeof setTimeout>;
       // Reuse the app identity for clients so the host can address a connection
       // with the same id used in LobbyPlayer and NetworkMessage.
       const peer = role === 'host' ? new Peer(`${PEER_ID_PREFIX}${roomCode}`, config) : new Peer(this.localId, config);
       this.peer = peer;
-      const fail = (error: unknown) => { if (!settled) { settled = true; reject(error instanceof Error ? error : new Error(String(error))); } this.status('error', asError(error)); };
+      const fail = (error: unknown) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timeout);
+          peer.destroy();
+          reject(error instanceof Error ? error : new Error(String(error)));
+        }
+        this.status('error', asError(error));
+      };
+      timeout = setTimeout(() => fail(new Error('PeerJS broker timed out after 12 seconds')), 12_000);
       peer.on('open', () => {
         if (role === 'host') this.status('host'); else this.status('connected');
-        if (!settled) { settled = true; resolve(); }
+        if (!settled) { settled = true; clearTimeout(timeout); resolve(); }
         if (role === 'client') this.connectPeerJsHost(roomCode);
       });
       peer.on('error', (error) => {
@@ -199,11 +236,31 @@ export class PeerTransport {
   }
   private attachPeerJsConnection(conn: DataConnection): void {
     const peerId = conn.peer;
+    const previous = this.peerConnections.get(peerId);
+    if (previous && previous !== conn) previous.close();
     this.peerConnections.set(peerId, conn);
-    conn.on('open', () => { this.connected(peerId); this.status(this.role === 'host' ? 'host' : 'connected'); });
+    conn.on('open', () => {
+      this.connected(peerId);
+      this.status(this.role === 'host' ? 'host' : 'connected');
+      const queued = this.pendingPeerMessages.get(peerId);
+      this.pendingPeerMessages.delete(peerId);
+      for (const message of queued ?? []) if (conn.open) conn.send(message);
+    });
     conn.on('data', (data) => this.receiveData(peerId, data));
-    conn.on('close', () => { this.peerConnections.delete(peerId); this.disconnected(peerId); });
+    conn.on('close', () => {
+      if (this.peerConnections.get(peerId) === conn) this.peerConnections.delete(peerId);
+      this.disconnected(peerId);
+    });
     conn.on('error', (error) => this.status('error', `Peer ${peerId}: ${asError(error)}`));
+  }
+
+  private queuePeerMessage(peerId: PlayerId, message: NetworkMessage): void {
+    const queue = this.pendingPeerMessages.get(peerId) ?? [];
+    // Keep the queue bounded during broker outages while preserving the most
+    // recent state messages. The lobby hello is always the first item.
+    queue.push(message);
+    if (queue.length > 32) queue.splice(0, queue.length - 32);
+    this.pendingPeerMessages.set(peerId, queue);
   }
 
   private signalUrl(room: RoomCode, peer?: PlayerId): string {
@@ -353,6 +410,7 @@ export class PeerTransport {
     this.broadcastChannel?.close(); this.broadcastChannel = null;
     for (const conn of this.peerConnections.values()) conn.close();
     this.peerConnections.clear();
+    this.pendingPeerMessages.clear();
     for (const state of this.rtcConnections.values()) { state.channel?.close(); state.pc.close(); }
     this.rtcConnections.clear();
     this.peer?.destroy(); this.peer = null;

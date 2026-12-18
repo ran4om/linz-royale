@@ -60,10 +60,10 @@ export class EndScreenUI {
     this.spectateBar = el('div', 'spectate-bar ui-interactive');
     this.spectateBar.hidden = true;
     this.spectateBar.innerHTML = `
-      <span class="spectate-bar__who"><small>spectating · live</small><span data-who>—</span></span>
-      <button class="lr-btn lr-btn--ghost" data-next><span class="lr-key">Tab</span> Next</button>
-      <button class="lr-btn lr-btn--ghost" data-results>Results</button>
-      <button class="lr-btn lr-btn--ghost" data-lobby>Lobby</button>`;
+      <span class="spectate-bar__who"><small>spectating</small><span data-who>—</span></span>
+      <button class="lr-btn lr-btn--ghost lr-btn--sm" data-next><span class="lr-key">Tab</span> Next</button>
+      <button class="lr-btn lr-btn--ghost lr-btn--sm" data-results>Results</button>
+      <button class="lr-btn lr-btn--ghost lr-btn--sm" data-lobby>Lobby</button>`;
     parent.appendChild(this.spectateBar);
     q(this.spectateBar, '[data-next]').addEventListener('click', () => this.cb.onSpectateNext?.());
     q(this.spectateBar, '[data-results]').addEventListener('click', () => {
@@ -87,43 +87,35 @@ export class EndScreenUI {
     const { victory, stats: s } = result;
     this.root.className = `end ui-interactive ${victory ? 'is-victory' : 'is-elim'}`;
     const canSpectate = !victory && (result.aliveRemaining ?? 1) > 1;
-    const killedBy = s.eliminatedBy
-      ? `Terminated by <em>${escapeHtml(s.eliminatedBy)}</em>${s.eliminatedWith ? ` · ${escapeHtml(s.eliminatedWith)}` : ''}`
+    const cause = s.eliminatedBy
+      ? `by <b>${escapeHtml(s.eliminatedBy)}</b>${s.eliminatedWith ? ` · ${escapeHtml(s.eliminatedWith)}` : ''}`
       : s.eliminatedWith
-        ? `<em>${escapeHtml(s.eliminatedWith)}</em>`
+        ? escapeHtml(s.eliminatedWith)
         : '';
 
     const stats: Array<[string, number, (n: number) => string]> = [
-      ['Eliminations', s.kills, (n) => String(Math.round(n))],
-      ['Damage dealt', s.damageDealt, (n) => String(Math.round(n))],
-      ['Nodes hacked', s.hacks, (n) => String(Math.round(n))],
-      ['Patches compiled', s.patchesCompiled, (n) => String(Math.round(n))],
+      ['Kills', s.kills, (n) => String(Math.round(n))],
+      ['Damage', s.damageDealt, (n) => String(Math.round(n))],
+      ['Hacks', s.hacks, (n) => String(Math.round(n))],
       ['Survived', s.survivalTime, (n) => formatClock(n)],
-      ['Placement', s.placement, (n) => `#${Math.max(1, Math.round(n))}`],
     ];
 
     this.root.innerHTML = `
-      <div class="end__hero">
-        <div class="end__kicker">${victory ? '<b>exit 0</b> · last process running' : `<b>exit 137</b> · SIGKILL received`}</div>
-        ${
+      <div class="end__card" role="dialog" aria-modal="true" aria-labelledby="lr-end-title">
+        <h1 class="end__title" id="lr-end-title">${victory ? 'Victory' : 'Eliminated'}</h1>
+        <p class="end__sub">${
           victory
-            ? `<h1 class="end__title"><span>Root access</span><span>granted</span></h1>
-               <div class="end__sub">// #1 Linz champion</div>`
-            : `<div class="end__placement"><b>#${s.placement}</b><span>of ${s.totalPlayers}</span></div>
-               <h1 class="end__title"><span>Process</span><span>terminated</span></h1>`
-        }
-        ${killedBy ? `<div class="end__cause">${killedBy}</div>` : ''}
-        ${!victory && s.winnerName ? `<div class="end__cause">Champion: ${escapeHtml(s.winnerName)}</div>` : ''}
-        <p class="end__lesson">${escapeHtml(lessonFor(result))}</p>
-      </div>
-      <div class="end__panel">
+            ? '<b>#1</b> Linz champion'
+            : `<b>#${Math.max(1, s.placement)}</b> of ${s.totalPlayers}${cause ? ` · ${cause}` : ''}`
+        }</p>
         <dl class="stats">
-          ${stats.map(([k], i) => `<div style="animation-delay:${280 + i * 70}ms"><dt>${k}</dt><dd data-stat="${i}">0</dd></div>`).join('')}
+          ${stats.map(([k], i) => `<div><dt>${k}</dt><dd data-stat="${i}">0</dd></div>`).join('')}
         </dl>
+        <p class="end__lesson">${escapeHtml(lessonFor(result))}</p>
         <div class="end__actions">
+          ${canSpectate ? '<button class="lr-btn" data-spectate>Spectate</button>' : ''}
           <button class="lr-btn lr-btn--primary" data-again>${result.canRestart === false ? 'Ready for next match' : 'Play again'}</button>
-          ${canSpectate ? '<button class="lr-btn" data-spectate>Spectate live match</button>' : ''}
-          <button class="lr-btn" data-lobby ${canSpectate ? '' : 'style="grid-column:1/-1"'}>Return to lobby</button>
+          <button class="lr-btn lr-btn--ghost" data-lobby>Lobby</button>
         </div>
       </div>`;
 
@@ -142,7 +134,7 @@ export class EndScreenUI {
         node.textContent = fmt(value);
         return;
       }
-      const start = performance.now() + 280 + i * 70;
+      const start = performance.now() + 220 + i * 80;
       const dur = 650;
       const tick = () => {
         const t = Math.min(1, Math.max(0, (performance.now() - start) / dur));
@@ -164,7 +156,7 @@ export class EndScreenUI {
   setSpectateTarget(callsign: string, detail?: string): void {
     q(this.spectateBar, '[data-who]').textContent = callsign;
     const small = this.spectateBar.querySelector('small');
-    if (small) small.textContent = detail ?? 'spectating · live';
+    if (small) small.textContent = detail ?? 'spectating';
   }
 
   hide(): void {

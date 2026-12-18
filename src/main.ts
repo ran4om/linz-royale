@@ -5,7 +5,7 @@ import { GameEngine } from './game/GameEngine';
 import { NetworkManager, type SnapshotEvent } from './net/NetworkManager';
 import { readRoomFromUrl } from './ui/LobbyUI';
 import { UIManager, type EndScreenResult } from './ui/UIManager';
-import { LIGHTING, NAV_DATA_URL, NET } from './shared/constants';
+import { LIGHTING, NAV_DATA_URL, NET, PLAYER } from './shared/constants';
 import type { ContextPrompt, HackNode, HitEvent, MatchPhase, MatchSettings, MinimapPing, PlayerInputFrame, PlayerState, RemotePlayerSnapshot, Vec3, WeaponSlot } from './shared/types';
 import { MapLoader } from './world/MapLoader';
 import { PatchEngine, type PatchRuntimeContext } from './scripting/PatchEngine';
@@ -77,7 +77,7 @@ const ui = new UIManager(uiRoot, {
   onCreateRoom: (profile, settings) => { void createRoom(profile.callsign, profile.ability, settings); },
   onJoinRoom: (code, profile) => { void joinRoom(code, profile.callsign, profile.ability); },
   onProfileChange: (profile) => { if (net?.mode === 'client') net.sendMessage({ type: 'lobby_update', callsign: profile.callsign, ability: profile.ability }); },
-  onSettingsChange: (settings) => { activeSettings = settings; },
+  onSettingsChange: (settings) => { activeSettings = settings; if (net?.mode === 'host') net.updateSettings(settings); },
   onStartMatch: (settings) => { if (net?.mode === 'host') void startHostedMatch(settings); },
   onLeaveRoom: () => { closeNetwork(); ui.lobby.setRoom(null); ui.hud.setRoomCode(null); },
   onResume: () => { void audio.unlock(); },
@@ -202,9 +202,27 @@ function wireNetwork(manager: NetworkManager): void {
       remote.crouching = (message.frame.buttons & 2) !== 0;
       remote.sprinting = (message.frame.buttons & 4) !== 0;
       remote.ads = (message.frame.buttons & 16) !== 0;
+      // The host owns remote simulation. Apply the client's input to the
+      // authoritative state immediately so snapshots carry real movement.
+      const moveX = THREE.MathUtils.clamp(message.frame.move[0], -1, 1);
+      const moveZ = THREE.MathUtils.clamp(message.frame.move[1], -1, 1);
+      const length = Math.hypot(moveX, moveZ);
+      if (length > 0.01 && remote.alive) {
+        const speed = remote.sprinting ? PLAYER.sprintSpeed : remote.crouching ? PLAYER.crouchSpeed : PLAYER.walkSpeed;
+        const local = new THREE.Vector3(moveX / length, 0, -moveZ / length).applyAxisAngle(new THREE.Vector3(0, 1, 0), remote.yaw);
+        const step = 1 / NET.inputHz;
+        remote.velocity[0] = local.x * speed;
+        remote.velocity[2] = local.z * speed;
+        remote.position[0] += remote.velocity[0] * step;
+        remote.position[2] += remote.velocity[2] * step;
+      } else {
+        remote.velocity[0] = 0;
+        remote.velocity[2] = 0;
+      }
       if (message.frame.buttons & 128) game.abilities.cast(remote, game.getPlayers());
     } else if (message.type === 'fire') {
-      game.combat.fire(remote, message.origin, message.dir, game.getPlayers().map((state) => ({ state })));
+      const hits = game.combat.fire(remote, message.origin, message.dir, game.getPlayers().map((state) => ({ state })));
+      for (const hit of hits) manager.broadcastMessage({ type: 'hit', hit });
     } else if (message.type === 'ability_cast') {
       game.abilities.cast(remote, game.getPlayers(), message.target ? new THREE.Vector3(...message.target) : undefined);
     } else if (message.type === 'hack_start') {
@@ -229,6 +247,55 @@ function makeNetwork(mode: 'solo' | 'host' | 'client', callsign: string, ability
   return manager;
 }
 
+/** Build deterministic remote player state before the host starts its
+ * authoritative simulation. Previously the host only started itself and bots,
+ * so a joined client had no state to control and was omitted from snapshots. */
+function makeRemotePlayerStates(manager: NetworkManager): PlayerState[] {
+  const spawns = mapLoader.getNavData().spawnPoints;
+  return (manager.lobby?.players ?? [])
+    .filter((player) => !player.isBot && player.id !== manager.localPlayerId)
+    .map((player, index) => {
+      const spawn = spawns[index + 1] ?? spawns[0];
+      const position: Vec3 = spawn ? [spawn.x, spawn.y, spawn.z] : [0, 0, 0];
+      return {
+        id: player.id,
+        callsign: player.callsign,
+        isBot: false,
+        isLocal: false,
+        colorIndex: player.colorIndex,
+        position,
+        velocity: [0, 0, 0],
+        yaw: 0,
+        pitch: 0,
+        health: PLAYER.maxHealth,
+        maxHealth: PLAYER.maxHealth,
+        shield: PLAYER.spawnShield,
+        shieldMax: PLAYER.spawnShield,
+        stamina: 1,
+        alive: true,
+        crouching: false,
+        sliding: false,
+        sprinting: false,
+        ads: false,
+        grounded: true,
+        cameraMode: 'third',
+        ability: player.ability,
+        abilityCooldownLeft: 0,
+        abilityCharges: 1,
+        weapons: [createWeaponInventory('compiler_ar'), null, null],
+        activeSlot: 0,
+        reloading: false,
+        cpuLoad: 0,
+        activePatches: [],
+        kills: 0,
+        damageDealt: 0,
+        hacks: 0,
+        patchesCompiled: 0,
+        spawnedAt: Date.now(),
+      };
+    });
+}
+
 async function createRoom(callsign: string, ability: PlayerState['ability'], settings: MatchSettings): Promise<void> {
   try { const lobby = await makeNetwork('host', callsign, ability, settings).hostRoom(); activeSettings = lobby.settings; ui.toast({ tone: 'success', title: `Room ${lobby.code} open`, body: 'Share the QR or four-letter code.' }); }
   catch (error) { ui.toast({ tone: 'danger', title: 'Could not open room', body: error instanceof Error ? error.message : String(error) }); }
@@ -250,7 +317,7 @@ async function startSolo(callsign: string, ability: PlayerState['ability'], sett
 async function startHostedMatch(settings: MatchSettings): Promise<void> {
   if (!net || net.mode !== 'host') return;
   await startMapIfNeeded();
-  startSimulation(settings, net.localPlayerId, [], Date.now() + NET.countdownSeconds * 1000);
+  startSimulation(settings, net.localPlayerId, makeRemotePlayerStates(net), Date.now() + NET.countdownSeconds * 1000);
   net.startMatch(game?.getPlayers() ?? [], game?.loot.items ?? [], deriveHackNodes(), settings, countdownEndsAt);
 }
 
